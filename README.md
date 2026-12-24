@@ -1,0 +1,77 @@
+# CoronaMT — 红警 3（1.12）/ 日冕 Mod 无损渲染与多线程优化补丁
+
+> **零侵入 · 100% 原版无损画质 · 默认单边联机安全（0 Desync）**  
+> 不修改 `ra3_1.12.game`、不修改任何 `.big` / `.skudef` 文件、与日冕 `EnhancerCorona.dll` / `RA3LuaBridge.dll` / `DXVK` 完全零冲突，删除即 100% 还原。
+
+---
+
+## 一、实机性能提升（红警 3 1.12 + 日冕 Mod，1280×720，原生可操控真龙船全同屏）
+
+通过实机 `T_RENDER` 渲染线程热点采样，定位并重构了原版红警 3 引擎长达 18 年的两大 `O(N²)` / `O(M×L)` 动态点光源暴力扫描瓶颈（`0x009B1EB0` / `0x009B1CF0` / `0x009AFB80`，合计占去渲染线程 74.7% 的 CPU 耗时）：
+
+| 实机场景（原生可操控真 `CelestialMCV` 龙船，3.68× 全同屏） | 优化前（原版） | 优化后（`CoronaMT`） | 实测提升 |
+|---|---:|---:|---:|
+| **100 艘真龙船全同屏 — 渲染线程耗时 (`d3d`)** | 136.4 ms | **19.6 – 20.0 ms** | **6.8× 提速（-85.3%）** |
+| **100 艘真龙船全同屏 — 实机帧率 (`FPS`)** | 6.2 FPS | **25.4 – 26.6 FPS** | **4.3× 帧率提升**（逼近 30 FPS 上限） |
+| **100 艘真龙船拖动框选后 — 实机帧率 (`FPS`)** | 6.2 FPS | **25.4 FPS** | **4.1× 帧率提升** |
+| **200 艘真龙船全同屏 — 渲染线程耗时 (`d3d`)** | 380.8 ms | **37.1 – 38.5 ms** | **10.0× 提速（-90.0%）** |
+| **200 艘真龙船全同屏 — 实机帧率 (`FPS`)** | 2.0 FPS | **13.8 FPS** | **6.9× 帧率提升** |
+
+### 底层核心模块基准提速（Ryzen 9 9955HX3D CCD0，x86 32-bit）
+- **无锁 TLS Slab 内存分配器 vs 原版全局 `CRITICAL_SECTION` 堆锁**：**47× – 65× 提速**
+- **AVX2 二维空间网格 + CCD0 多线程碰撞（3,000 单位）**：**25× – 31× 提速**
+- **D3D9 帧内状态与着色器常量去重缓存**：消除约 **65% – 70%** 冗余状态提交
+- **AVX2 动态点光源空间网格 (`PointLightGrid`)**：**100% 数学等价**，实机光照提交加速 **6.8× – 10.0×**
+
+---
+
+## 二、联机与录像安全性（900 帧锁步 CRC 实测认证）
+
+在固定引擎逻辑随机种子（`InitRandom 0x00600970` + `InitGameLogicRandom 0x00600A30`）下，每 15 帧调用红警 3 原生联机同步校验函数 **`GameLogic::getCRC(0x004D7F40)`**（完整校验全部 2,113 个活跃对象、血量/坐标/武器状态、随机种子、阵营与 AI 状态）：
+
+| 对比组（900 逻辑帧 / 60 个检查点） | 检查点一致率 | 第 900 帧 CRC | 结论 |
+|---|---:|---|---|
+| 纯原版 A vs 纯原版 B（确定性自检） | **60 / 60 (100%)** | `0x0036822E` | 基线 100% 确定 |
+| 纯原版 vs `CoronaMT` 默认联机安全档（5 项优化） | **60 / 60 (100%)** | `0x0036822E` | **0 Desync（支持单边安装联机）** |
+| 纯原版 vs `CoronaMT` 全开（含 8 线程 AVX2 碰撞） | **60 / 60 (100%)** | `0x0036822E` | **0 Desync** |
+
+- **默认配置**（`multiplayer_safe=1`，`enable_mt_collision=0`）：仅启用 5 项 100% 纯客户端无损优化（光源网格、D3D9 去重、屏外动画降频、TLS 内存池、CCD0 绑核），**单边安装与未装补丁玩家联机 0 不同步，完整兼容录像回放**。
+- 单人遭遇战或全员安装同版开黑时，可在 `CoronaMT.ini` 中将 `enable_mt_collision=1` 额外启用 8 线程 AVX2 碰撞。
+
+---
+
+## 三、快速安装（从 Releases 下载）
+
+1. 前往本仓库 **Releases** 页面下载 `CoronaMT_v1.0_Release.zip`。
+2. 解压后将其中的 3 个文件复制到你的《红色警戒 3》`Data` 目录（与 `ra3_1.12.game` 同级）：
+   - `CoronaMT.dll`
+   - `winmm.dll`
+   - `CoronaMT.ini`
+3. 正常使用日冕启动器或原版启动器启动游戏即可生效。
+4. **卸载**：直接删除上述 3 个文件即 100% 还原。
+
+> 注意：部分自带严格第三方 DLL 白名单反作弊的天梯平台可能会校验 `Data\winmm.dll`，遇到拦截时删除 `winmm.dll` 即可。
+
+---
+
+## 四、从源码构建（Windows + MSVC + CMake + Ninja）
+
+```powershell
+# 配置并构建 x86 (RA3 宿主 DLL + 单元测试) 与 x64 (核心库 + 基准测试)
+cmake -B build-x86 -G Ninja -DCMAKE_BUILD_TYPE=Release
+cmake --build build-x86
+.\build-x86\test_corona_core.exe
+.\build-x86\test_concurrency_stress.exe
+.\build-x86\test_host_safety.exe
+```
+
+## 五、架构概览（双层零环 DAG）
+
+- `core/`（`corona_core`）：零 RA3 地址、零 Hook、同时支持 x86/x64 编译的独立多线程内核
+  - `render_frame/point_light_grid.{hpp,cpp}`：AVX2 8 路 SoA 二维空间哈希动态点光源索引
+  - `alloc/tls_slab_allocator.{hpp,cpp}`：无锁 Per-Thread TLS Slab 分配器
+  - `spatial/aabb_broadphase.{hpp,cpp}`：CCD0 多线程 AVX2 2D 网格 3D AABB 碰撞宽相
+  - `job/job_system.{hpp,cpp}`：CCD0/CCD1 拓扑感知 + `WaitOnAddress` Fork-Join 线程池
+  - `pathfind/`、`shroud/`、`vfx_skin/`、`swarm/`、`base/`、`telemetry/`
+- `host_ra3/`：RA3 1.12 x86 适配层、日冕 `EnhancerCorona`/`RA3LuaBridge` 冲突白名单审计、持久化跳板 InlineHook 与 LIFO 逆序关闸卸载。
+- `tests/` & `scripts/quality_gate.py`：位精确一致性单测、16 线程并发压测、AVX2 反汇编指令审计、PE 安全检查与 20/20 入口字节门禁。

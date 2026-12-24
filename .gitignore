@@ -1,0 +1,30 @@
+# Build outputs
+build-x86/
+build-x64/
+build/
+out/
+*.obj
+*.pdb
+*.ilk
+*.exp
+*.lib
+*.exe
+*.dll
+*.old.dll
+*.zip
+*.log
+*.bmp
+*.png
+
+# Local-only developer sandbox & test harness (strictly excluded from public repo & releases)
+host_ra3/local_sandbox/
+tools/
+third_party/
+
+# IDE / OS
+.vs/
+.vscode/
+*.user
+*.suo
+Thumbs.db
+.DS_Store

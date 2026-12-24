@@ -1,0 +1,276 @@
+#include "core/alloc/tls_slab_allocator.hpp"
+#include "core/base/capacity_ledger.hpp"
+#include "core/base/persistent_arena.hpp"
+#include "core/base/sync_primitives.hpp"
+#include "core/job/job_system.hpp"
+#include "core/telemetry/pipeline_profiler.hpp"
+#include "host_ra3/compat/corona_compat.hpp"
+#include "host_ra3/hooks/alloc_hook.hpp"
+#include "host_ra3/hooks/bullfrog_bench.hpp"
+#include "host_ra3/hooks/d3d9_render_opt.hpp"
+#include "host_ra3/hooks/hook_manager.hpp"
+#include "host_ra3/hooks/light_opt_hooks.hpp"
+#include "host_ra3/hooks/pipeline_hooks.hpp"
+#include "host_ra3/hooks/subsystem_hooks.hpp"
+#include "host_ra3/loader/config.hpp"
+#include "host_ra3/loader/conflict_audit.hpp"
+#include "host_ra3/swarm/swarm_proxy_bridge.hpp"
+#if defined(CORONA_MT_LOCAL_SANDBOX)
+#include "host_ra3/local_sandbox/camera_unlocker.hpp"
+#include "host_ra3/local_sandbox/gpu_swarm_renderer.hpp"
+#include "host_ra3/local_sandbox/lossless_mesh_capture.hpp"
+#include "host_ra3/local_sandbox/sandbox_toolbar.hpp"
+#endif
+
+#include <atomic>
+#include <cstdio>
+#include <sstream>
+#include <windows.h>
+
+namespace {
+
+HMODULE g_self_module = nullptr;
+std::atomic<bool> g_initialized{false};
+std::atomic<bool> g_watchdog_stop{false};
+HANDLE g_watchdog_thread = nullptr;
+
+// Persistent process-lifetime state (never VirtualFree'd or nulled during teardown)
+corona::host::HostConfig g_cfg{};
+corona::job::JobSystem* g_sim_jobs = nullptr;
+std::atomic<bool> g_crash_logged{false};
+
+LONG WINAPI corona_veh_handler(EXCEPTION_POINTERS* ep) noexcept {
+    if (!ep || !ep->ExceptionRecord || !ep->ContextRecord) return EXCEPTION_CONTINUE_SEARCH;
+    const DWORD code = ep->ExceptionRecord->ExceptionCode;
+    if (code != EXCEPTION_ACCESS_VIOLATION && code != EXCEPTION_ILLEGAL_INSTRUCTION &&
+        code != EXCEPTION_PRIV_INSTRUCTION && code != EXCEPTION_STACK_OVERFLOW) {
+        return EXCEPTION_CONTINUE_SEARCH;
+    }
+    if (g_crash_logged.exchange(true, std::memory_order_seq_cst)) {
+        return EXCEPTION_CONTINUE_SEARCH;
+    }
+    const auto eip = static_cast<uintptr_t>(ep->ContextRecord->Eip);
+    HMODULE mod = nullptr;
+    char mod_name[MAX_PATH] = "unknown";
+    if (GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                           reinterpret_cast<LPCSTR>(eip), &mod) && mod) {
+        GetModuleFileNameA(mod, mod_name, MAX_PATH);
+    }
+    char buf[512]{};
+    const uintptr_t fault_addr = (ep->ExceptionRecord->NumberParameters >= 2)
+        ? static_cast<uintptr_t>(ep->ExceptionRecord->ExceptionInformation[1]) : 0;
+    const uintptr_t rw = (ep->ExceptionRecord->NumberParameters >= 1)
+        ? static_cast<uintptr_t>(ep->ExceptionRecord->ExceptionInformation[0]) : 0;
+    const auto* sp = reinterpret_cast<const uint32_t*>(ep->ContextRecord->Esp);
+    std::snprintf(buf, sizeof(buf),
+        "CRASH VEH: code=0x%08lX eip=0x%08X mod=%s+0x%08X rw=%u fault=0x%08X esp=0x%08X [sp0=0x%08X sp1=0x%08X sp2=0x%08X] eax=0x%08X ecx=0x%08X edx=0x%08X",
+        code, static_cast<uint32_t>(eip), mod_name,
+        static_cast<uint32_t>(eip - reinterpret_cast<uintptr_t>(mod)),
+        static_cast<uint32_t>(rw), static_cast<uint32_t>(fault_addr),
+        static_cast<uint32_t>(ep->ContextRecord->Esp),
+        sp ? sp[0] : 0u, sp ? sp[1] : 0u, sp ? sp[2] : 0u,
+        static_cast<uint32_t>(ep->ContextRecord->Eax),
+        static_cast<uint32_t>(ep->ContextRecord->Ecx),
+        static_cast<uint32_t>(ep->ContextRecord->Edx));
+    corona::host::write_host_log(g_cfg.dll_dir, buf);
+    return EXCEPTION_CONTINUE_SEARCH;
+}
+
+void dump_diagnostics_impl(const char* reason) noexcept {
+    std::ostringstream oss;
+    oss << "=== CoronaMT Diagnostics (" << (reason ? reason : "manual") << ") ===\n";
+    oss << "frames=" << corona::host::get_engine_frame_count()
+        << " logic_ticks=" << corona::host::get_logic_tick_count() << "\n";
+
+    const auto astats = corona::alloc::TlsSlabAllocator::instance().snapshot_stats();
+    oss << "[TlsSlabAllocator] local_allocs=" << astats.local_allocs
+        << " local_frees=" << astats.local_frees
+        << " remote_frees=" << astats.remote_frees
+        << " superblocks=" << astats.superblocks_allocated << "/" << astats.max_superblocks
+        << " (" << (astats.superblocks_allocated * 64u / 1024u) << " MB)\n";
+
+    const auto va = corona::base::sample_va_space(50);
+    oss << "[VA_32] free=" << (va.total_free_bytes / (1024 * 1024)) << "MB"
+        << " largest_free=" << (va.largest_free_block / (1024 * 1024)) << "MB"
+        << " commit=" << (va.total_committed_bytes / (1024 * 1024)) << "MB"
+        << " reserve=" << (va.total_reserved_bytes / (1024 * 1024)) << "MB"
+        << " regions=" << va.regions_scanned
+        << (va.timed_out ? " [TIMED_OUT]" : "") << "\n";
+
+    if (corona::telemetry::PipelineProfiler::instance().is_enabled()) {
+        oss << corona::telemetry::PipelineProfiler::instance().format_summary();
+    }
+    oss << corona::base::CapacityLedger::instance().format_report();
+
+    const std::string report_path = g_cfg.dll_dir + "\\CoronaMT_profile.log";
+    if (FILE* f = std::fopen(report_path.c_str(), "ab")) {
+        const std::string s = oss.str();
+        std::fwrite(s.data(), 1, s.size(), f);
+        std::fclose(f);
+    }
+}
+
+unsigned long __stdcall watchdog_thread_proc(void* param) noexcept {
+    const uint64_t ccd1_mask = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(param));
+    if (ccd1_mask != 0) {
+        SetThreadAffinityMask(GetCurrentThread(), static_cast<DWORD_PTR>(ccd1_mask));
+    }
+
+    uint32_t elapsed_sec = 0;
+    while (!g_watchdog_stop.load(std::memory_order_seq_cst)) {
+        Sleep(1000);
+        if (g_watchdog_stop.load(std::memory_order_seq_cst)) break;
+        ++elapsed_sec;
+
+        if (g_cfg.enable_va_watchdog && (elapsed_sec % 5u) == 0u) {
+            const auto va = corona::base::sample_va_space(50);
+            const uint64_t free_mb = va.total_free_bytes / (1024 * 1024);
+            if (free_mb < g_cfg.va_warn_free_mb) {
+                std::ostringstream oss;
+                oss << "WARN [VA_32 LOW]: free=" << free_mb
+                    << "MB largest_block=" << (va.largest_free_block / (1024 * 1024))
+                    << "MB commit=" << (va.total_committed_bytes / (1024 * 1024)) << "MB";
+                corona::host::write_host_log(g_cfg.dll_dir, oss.str());
+            }
+        }
+
+        if (g_cfg.enable_profiler && (elapsed_sec % g_cfg.profiler_dump_interval_sec) == 0u) {
+            dump_diagnostics_impl("periodic");
+        }
+    }
+    return 0;
+}
+
+} // namespace
+
+extern "C" {
+
+#pragma comment(linker, "/export:CoronaMT_Initialize=_CoronaMT_Initialize@0")
+#pragma comment(linker, "/export:CoronaMT_DumpDiagnostics=_CoronaMT_DumpDiagnostics@0")
+#pragma comment(linker, "/export:CoronaMT_Shutdown=_CoronaMT_Shutdown@0")
+
+int __stdcall CoronaMT_Initialize() noexcept {
+    bool expected = false;
+    if (!g_initialized.compare_exchange_strong(expected, true, std::memory_order_seq_cst)) {
+        return 1;
+    }
+
+    g_cfg = corona::host::load_host_config(g_self_module);
+    AddVectoredExceptionHandler(1, &corona_veh_handler);
+    corona::host::write_host_log(g_cfg.dll_dir, "=== CoronaMT v0.1.0 (Route-C MT Core) Starting ===");
+
+    if (!g_cfg.enabled) {
+        corona::host::write_host_log(g_cfg.dll_dir, "INFO: Disabled via CoronaMT.ini (enabled=0)");
+        return 0;
+    }
+
+    if (!corona::host::verify_ra3_112_image()) {
+        corona::host::write_host_log(g_cfg.dll_dir, "SKIP: Host executable is not verified ra3_1.12.game (PE timestamp mismatch)");
+        return 0;
+    }
+
+    const auto env = corona::host::probe_runtime_environment(g_cfg);
+    corona::host::apply_main_thread_ccd0_affinity(env.topology, g_cfg);
+
+    corona::telemetry::PipelineProfiler::instance().set_enabled(g_cfg.enable_profiler);
+
+    // Initialize CCD0 simulation JobSystem (256KB stacks, 1MB per-worker persistent arena)
+    g_sim_jobs = new corona::job::JobSystem();
+    const uint64_t sim_mask = g_cfg.enable_ccd_affinity ? env.topology.ccd0_mask : 0;
+    if (g_sim_jobs->init(g_cfg.sim_workers, sim_mask, 1024 * 1024)) {
+        std::ostringstream oss;
+        oss << "OK: CCD0 JobSystem online: workers=" << g_sim_jobs->worker_count()
+            << " WaitOnAddress(kernelbase)=" << (g_sim_jobs->using_wait_on_address() ? 1 : 0);
+        corona::host::write_host_log(g_cfg.dll_dir, oss.str());
+    } else {
+        corona::host::write_host_log(g_cfg.dll_dir, "WARN: JobSystem init failed; running single-thread fallback");
+    }
+
+    // Install hooks in dependency order (LIFO teardown reverses this):
+    // 1. Allocator hooks (permanent free/msize first, then alloc)
+    // 2. Pipeline hooks (GameEngine::update / phase / GameLogic::phase)
+    // 3. Subsystem hooks (PartitionManager / CollisionManager)
+    corona::host::install_alloc_hooks(g_cfg);
+    corona::host::install_pipeline_hooks(g_cfg, g_sim_jobs);
+    corona::host::install_subsystem_hooks(g_cfg, g_sim_jobs);
+    corona::host::install_d3d9_render_optimizer(g_cfg);
+    corona::host::install_light_opt_hooks(g_cfg);
+    corona::host::init_bullfrog_benchmark(g_cfg);
+    corona::host::init_swarm_proxy_bridge(g_cfg, g_sim_jobs);
+#if defined(CORONA_MT_LOCAL_SANDBOX)
+    corona::host::install_local_camera_unlocker(g_cfg);
+    corona::host::install_lossless_mesh_capturer(g_cfg);
+    corona::host::install_local_gpu_swarm_renderer(g_cfg);
+    corona::host::start_local_sandbox_toolbar(g_cfg, g_cfg.enable_ccd_affinity ? env.topology.ccd1_mask : 0);
+#endif
+
+    if (g_cfg.enable_va_watchdog || g_cfg.enable_profiler) {
+        g_watchdog_stop.store(false, std::memory_order_seq_cst);
+        const uint64_t bg_mask = g_cfg.enable_ccd_affinity ? env.topology.ccd1_mask : 0;
+        g_watchdog_thread = CreateThread(
+            nullptr, 128 * 1024, &watchdog_thread_proc,
+            reinterpret_cast<void*>(static_cast<uintptr_t>(bg_mask)),
+            STACK_SIZE_PARAM_IS_A_RESERVATION, nullptr);
+    }
+
+    corona::host::write_host_log(g_cfg.dll_dir, "=== CoronaMT Initialization Complete ===");
+    return 1;
+}
+
+void __stdcall CoronaMT_DumpDiagnostics() noexcept {
+    if (g_initialized.load(std::memory_order_seq_cst)) {
+        dump_diagnostics_impl("exported_call");
+    }
+}
+
+void __stdcall CoronaMT_Shutdown() noexcept {
+    if (!g_initialized.exchange(false, std::memory_order_seq_cst)) {
+        return;
+    }
+    g_watchdog_stop.store(true, std::memory_order_seq_cst);
+    if (g_watchdog_thread) {
+        WaitForSingleObject(g_watchdog_thread, 2500);
+        CloseHandle(g_watchdog_thread);
+        g_watchdog_thread = nullptr;
+    }
+
+    dump_diagnostics_impl("shutdown");
+#if defined(CORONA_MT_LOCAL_SANDBOX)
+    corona::host::stop_local_sandbox_toolbar();
+    corona::host::shutdown_local_gpu_swarm_renderer();
+    corona::host::shutdown_lossless_mesh_capturer();
+#endif
+    corona::host::shutdown_d3d9_render_optimizer();
+    corona::host::shutdown_swarm_proxy_bridge();
+
+    // Strict LIFO teardown: drains seq_cst ShutdownGates before restoring non-permanent hooks.
+    // Permanent free/msize hooks stay active until process exit to guarantee zero teardown UAF.
+    corona::host::HookManager::instance().uninstall_all_lifo();
+    if (g_sim_jobs) {
+        g_sim_jobs->shutdown();
+    }
+    corona::host::write_host_log(g_cfg.dll_dir, "=== CoronaMT Shutdown Complete (LIFO) ===");
+}
+
+} // extern "C"
+
+BOOL WINAPI DllMain(HMODULE hModule, DWORD reason, LPVOID reserved) {
+    if (reason == DLL_PROCESS_ATTACH) {
+        g_self_module = hModule;
+        DisableThreadLibraryCalls(hModule);
+        // Never run heavy init / CreateThread / LoadLibrary under OS Loader Lock!
+        // Caller (winmm.dll proxy on first timeGetTime/timeBeginPeriod, or external injector)
+        // invokes CoronaMT_Initialize() safely outside Loader Lock.
+    } else if (reason == DLL_PROCESS_DETACH) {
+        if (reserved == nullptr) {
+            // Explicit FreeLibrary unload
+            CoronaMT_Shutdown();
+        } else {
+            // Process terminating: dump final summary safely without waiting on dead threads
+            if (g_initialized.load(std::memory_order_seq_cst)) {
+                dump_diagnostics_impl("process_exit");
+            }
+        }
+    }
+    return TRUE;
+}

@@ -1,0 +1,7 @@
+#define IDR_CORONAMT_DLL 101
+#define IDR_WINMM_DLL    102
+#define IDR_CORONAMT_INI 103
+
+IDR_CORONAMT_DLL RCDATA "..\\dist\\CoronaMT.dll"
+IDR_WINMM_DLL    RCDATA "..\\dist\\winmm.dll"
+IDR_CORONAMT_INI RCDATA "..\\dist\\CoronaMT.ini"

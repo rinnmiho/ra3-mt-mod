@@ -1,6 +1,7 @@
 #include <atomic>
+#include <cwchar>
 #include <cwctype>
-#include <string>
+#include <intrin.h>
 #include <windows.h>
 
 #pragma comment(linker, "/export:timeGetTime=_proxy_timeGetTime@0")
@@ -266,16 +267,30 @@ std::atomic<TimeBeginPeriodFn> g_real_timeBeginPeriod{nullptr};
 std::atomic<TimeEndPeriodFn> g_real_timeEndPeriod{nullptr};
 std::atomic<bool> g_corona_booted{false};
 
+bool is_current_thread_holding_loader_lock() noexcept {
+    __try {
+        const auto peb = static_cast<uintptr_t>(__readfsdword(0x30u));
+        if (!peb) return false;
+        const auto* cs = *reinterpret_cast<const CRITICAL_SECTION* const*>(peb + 0xA0u);
+        if (!cs) return false;
+        const auto cur_tid = reinterpret_cast<HANDLE>(static_cast<uintptr_t>(GetCurrentThreadId()));
+        return cs->OwningThread == cur_tid;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+
 HMODULE ensure_real_winmm() noexcept {
     HMODULE mod = g_real_winmm.load(std::memory_order_acquire);
     if (mod) return mod;
-    wchar_t sys_dir[MAX_PATH]{};
-    const UINT n = GetSystemDirectoryW(sys_dir, MAX_PATH);
+    wchar_t real_path[MAX_PATH + 32]{};
+    const UINT n = GetSystemDirectoryW(real_path, MAX_PATH);
     if (n == 0 || n >= MAX_PATH - 16) return nullptr;
-    std::wstring real_path(sys_dir);
-    if (!real_path.empty() && real_path.back() != L'\\') real_path += L'\\';
-    real_path += L"winmm.dll";
-    HMODULE loaded = LoadLibraryW(real_path.c_str());
+    size_t pos = n;
+    if (real_path[pos - 1] != L'\\') real_path[pos++] = L'\\';
+    constexpr wchar_t kWinmm[] = L"winmm.dll";
+    std::wmemcpy(real_path + pos, kWinmm, sizeof(kWinmm) / sizeof(wchar_t));
+    HMODULE loaded = LoadLibraryW(real_path);
     if (!loaded) return nullptr;
     g_real_timeGetTime.store(reinterpret_cast<TimeGetTimeFn>(GetProcAddress(loaded, "timeGetTime")), std::memory_order_release);
     g_real_timeBeginPeriod.store(reinterpret_cast<TimeBeginPeriodFn>(GetProcAddress(loaded, "timeBeginPeriod")), std::memory_order_release);
@@ -294,28 +309,39 @@ FARPROC __stdcall resolve_fwd(size_t idx) noexcept {
 }
 
 bool is_ra3_112_process() noexcept {
-    wchar_t exe[MAX_PATH]{};
+    wchar_t exe[MAX_PATH + 4]{};
     const DWORD len = GetModuleFileNameW(nullptr, exe, MAX_PATH);
-    if (len == 0) return false;
-    std::wstring name(exe, len);
-    const size_t slash = name.find_last_of(L"\\/");
-    if (slash != std::wstring::npos) name = name.substr(slash + 1);
-    for (auto& ch : name) ch = static_cast<wchar_t>(std::towlower(ch));
-    return name == L"ra3_1.12.game";
+    if (len == 0 || len >= MAX_PATH) return false;
+    const wchar_t* base = exe;
+    for (DWORD i = 0; i < len; ++i) {
+        if (exe[i] == L'\\' || exe[i] == L'/') base = exe + i + 1;
+    }
+    return _wcsicmp(base, L"ra3_1.12.game") == 0;
 }
 
 void ensure_corona_mt_booted() noexcept {
     if (g_corona_booted.load(std::memory_order_acquire)) return;
+    // Never call LoadLibraryW(CoronaMT.dll) or CoronaMT_Initialize() under OS Loader Lock
+    // (e.g., if another DLL invokes timeGetTime/timeBeginPeriod inside its DllMain).
+    // Defer cleanly to the next call outside Loader Lock!
+    if (is_current_thread_holding_loader_lock()) return;
     bool expected = false;
     if (!g_corona_booted.compare_exchange_strong(expected, true, std::memory_order_seq_cst)) return;
     if (!is_ra3_112_process()) return;
-    wchar_t self_path[MAX_PATH]{};
-    if (GetModuleFileNameW(g_self, self_path, MAX_PATH) == 0) return;
-    std::wstring dir(self_path);
-    const size_t slash = dir.find_last_of(L"\\/");
-    if (slash == std::wstring::npos) return;
-    const std::wstring core_dll = dir.substr(0, slash + 1) + L"CoronaMT.dll";
-    HMODULE h_mt = LoadLibraryW(core_dll.c_str());
+    wchar_t core_dll[MAX_PATH + 32]{};
+    const DWORD len = GetModuleFileNameW(g_self, core_dll, MAX_PATH);
+    if (len == 0 || len >= MAX_PATH) return;
+    DWORD slash = len;
+    for (DWORD i = len; i > 0; --i) {
+        if (core_dll[i - 1] == L'\\' || core_dll[i - 1] == L'/') {
+            slash = i;
+            break;
+        }
+    }
+    if (slash == len || slash + 16 >= MAX_PATH + 32) return;
+    constexpr wchar_t kCore[] = L"CoronaMT.dll";
+    std::wmemcpy(core_dll + slash, kCore, sizeof(kCore) / sizeof(wchar_t));
+    HMODULE h_mt = LoadLibraryW(core_dll);
     if (!h_mt) return;
     if (auto init_fn = reinterpret_cast<CoronaInitFn>(GetProcAddress(h_mt, "CoronaMT_Initialize"))) {
         init_fn();
@@ -348,7 +374,11 @@ UINT WINAPI proxy_timeEndPeriod(UINT uPeriod) {
     __asm { jnz ready_##IDX } \
     __asm { push IDX } \
     __asm { call resolve_fwd } \
+    __asm { test eax, eax } \
+    __asm { jz missing_##IDX } \
     __asm { ready_##IDX: jmp eax } \
+    __asm { missing_##IDX: xor eax, eax } \
+    __asm { ret } \
 }
 DEFINE_FWD_THUNK(0)
 DEFINE_FWD_THUNK(1)

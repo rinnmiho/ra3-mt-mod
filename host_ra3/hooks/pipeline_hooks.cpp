@@ -158,6 +158,16 @@ bool install_pipeline_hooks(const HostConfig& cfg, job::JobSystem* jobs) noexcep
     g_pipe_qpc_to_ms = (fq.QuadPart > 0) ? (1000.0 / static_cast<double>(fq.QuadPart)) : 0.0;
     if (!cfg.enable_pipeline_hooks) return true;
 
+#if !defined(CORONA_MT_LOCAL_SANDBOX)
+    // In production default mode (profiler/benchmark/hollow_swarm all OFF), pipeline hooks
+    // perform zero optimization work while 0x006027D0 is referenced by RA3BattleNet NativeDll V4
+    // (crc_recovery) and 0x004F81F0 by EnhancerCorona. Skipping them guarantees zero hook surface conflict.
+    if (!cfg.enable_profiler && cfg.benchmark_bullfrog_count == 0u && cfg.hollow_swarm_count == 0u) {
+        write_host_log(cfg.dll_dir, "INFO: Pipeline hooks skipped in default release mode (zero conflict with BattleNet 3 / EnhancerCorona)");
+        return true;
+    }
+#endif
+
     if (cfg.strict_conflict_check) {
         if (is_known_corona_conflict_address(addr::kGameEngineUpdate) ||
             is_known_corona_conflict_address(addr::kGameEnginePhase) ||

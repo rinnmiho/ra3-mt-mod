@@ -1,7 +1,21 @@
 # CoronaMT — 红警 3（1.12）/ 日冕 Mod 无损渲染与多线程优化补丁
 
-> **零侵入 · 100% 原版无损画质 · 默认单边联机安全（0 Desync）**  
-> 不修改 `ra3_1.12.game`、不修改任何 `.big` / `.skudef` 文件、与日冕 `EnhancerCorona.dll` / `RA3LuaBridge.dll` / `DXVK` 完全零冲突，删除即 100% 还原。
+> **零侵入 · 100% 原版无损画质 · 默认单边联机安全（0 Desync） · 完整兼容战网 3 (`RA3BattleNet`)**  
+> 不修改 `ra3_1.12.game`、不修改任何 `.big` / `.skudef` 文件、与日冕 `EnhancerCorona.dll` / `RA3LuaBridge.dll` / `Lyi.dll` / 战网 3 `NativeDll.dll` / `DXVK` 完全零冲突，删除即 100% 还原。
+
+---
+
+## 更新日志
+
+### v1.0.1
+- **修复战网 3（`RA3BattleNet`）启动黑屏弹出 `0xC0000409`（堆栈缓冲区溢出 / 系统错误）无法登录联机的问题**：
+  - 原因：战网 3 的 `NativeDll.dll`（V4 补丁模块）在初始化阶段会对 `ra3_1.12.game` 的 `0x00416830`（`kLiteFree`）入口 5 字节做严格字节校验，校验不通过时触发 `FailFast`（`__fastfail`，Windows 报告为 `0xC0000409`）。
+  - 修复：移除对 `0x00416830` 的入口 Hook（所有 TLS 内存池释放继续由底层 `0x00A6DDE0` / `0x00A6D2A0` 100% 接管），并在默认发布配置下跳过不必要的 `0x006027D0` / `0x00616130` / `0x004F81F0` 管线 Hook，与 `NativeDll.dll`、`EnhancerCorona.dll`、`RA3LuaBridge.dll`、`Lyi.dll` 零冲突。
+- **稳定性与环境兼容性加固**：
+  - `winmm.dll` 代理层加入 OS Loader Lock 检测与零堆分配路径解析，避免在其他 DLL `DllMain` 期间触发重入加载；
+  - 为 `CoronaMT_Initialize` / 诊断线程 / 碰撞更新补齐异常隔离屏障，防止 `noexcept` 触发 `std::terminate`；
+  - 为 AVX2 光源网格与 AVX2 碰撞模块补充启动前 `CPUID AVX2` 检测，在无 AVX2 的老旧 CPU 上自动安全回退；
+  - 修复宽字符路径（含中文/GBK 特殊字符）与 D3D9 常量数组边界检查。
 
 ---
 
@@ -42,13 +56,13 @@
 
 ## 三、快速安装（单文件 EXE 一键安装器）
 
-1. 前往本仓库 **Releases** 页面直接下载单文件 **`CoronaMT_一键安装器.exe`**（内置全部优化文件，无需解压；也可下载包含手动文件的 `CoronaMT_v1.0_Release.zip`）。
+1. 前往本仓库 **Releases** 页面直接下载单文件 **`CoronaMT_一键安装器.exe`**（内置全部优化文件，无需解压；也可下载包含手动文件的 `CoronaMT_v1.0.1_Release.zip`）。
 2. 双击运行 **`CoronaMT_一键安装器.exe`**，在弹出的系统文件夹选择框中选中你的《红色警戒 3》游戏目录（根目录或 `Data` 子目录均可）。
    - 安装器会自动校验 `ra3_1.12.game`；若所选文件夹不是红警 3 目录，会弹窗提示“未检测到红警 3 目录”且不写入任何文件。
-3. 提示安装成功后，和平时一样使用日冕启动器或原版启动器启动游戏即可自动加载。
+3. 提示安装成功后，和平时一样使用日冕启动器、战网 3 (`RA3BattleNet`) 或原版启动器启动游戏即可自动加载。
 4. **一键更新 / 卸载**：再次双击 **`CoronaMT_一键安装器.exe`** 并选择同一红警 3 目录，即可一键覆盖更新或彻底卸载还原（也可手动删除 `Data\` 中的 `CoronaMT.dll`、`winmm.dll`、`CoronaMT.ini`）。
 
-> 注意：部分自带严格第三方 DLL 白名单反作弊的天梯平台可能会校验 `Data\winmm.dll`，遇到拦截时删除 `winmm.dll` 即可。
+> 注意：已实测完整兼容战网 3 (`RA3BattleNet 2.0.1.0` / `NativeDll.dll 2.0.0.4`) 与日冕 Mod (`EnhancerCorona.dll` / `RA3LuaBridge.dll` / `Lyi.dll`)。如遇其它带严格外部 DLL 白名单反作弊的第三方平台拦截 `Data\winmm.dll`，删除 `winmm.dll` 即可恢复原版。
 
 ---
 

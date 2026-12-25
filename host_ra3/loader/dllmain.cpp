@@ -17,6 +17,7 @@
 #include "host_ra3/swarm/swarm_proxy_bridge.hpp"
 #if defined(CORONA_MT_LOCAL_SANDBOX)
 #include "host_ra3/local_sandbox/camera_unlocker.hpp"
+#include "host_ra3/local_sandbox/frame_recorder.hpp"
 #include "host_ra3/local_sandbox/gpu_swarm_renderer.hpp"
 #include "host_ra3/local_sandbox/lossless_mesh_capture.hpp"
 #include "host_ra3/local_sandbox/sandbox_toolbar.hpp"
@@ -46,15 +47,20 @@ LONG WINAPI corona_veh_handler(EXCEPTION_POINTERS* ep) noexcept {
         code != EXCEPTION_PRIV_INSTRUCTION && code != EXCEPTION_STACK_OVERFLOW) {
         return EXCEPTION_CONTINUE_SEARCH;
     }
-    if (g_crash_logged.exchange(true, std::memory_order_seq_cst)) {
-        return EXCEPTION_CONTINUE_SEARCH;
-    }
     const auto eip = static_cast<uintptr_t>(ep->ContextRecord->Eip);
     HMODULE mod = nullptr;
     char mod_name[MAX_PATH] = "unknown";
     if (GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
                            reinterpret_cast<LPCSTR>(eip), &mod) && mod) {
         GetModuleFileNameA(mod, mod_name, MAX_PATH);
+        // Ignore handled IsBadReadPtr/probe access violations inside kernel32/kernelbase SEH
+        if (code == EXCEPTION_ACCESS_VIOLATION &&
+            (mod == GetModuleHandleW(L"kernel32.dll") || mod == GetModuleHandleW(L"kernelbase.dll"))) {
+            return EXCEPTION_CONTINUE_SEARCH;
+        }
+    }
+    if (g_crash_logged.exchange(true, std::memory_order_seq_cst)) {
+        return EXCEPTION_CONTINUE_SEARCH;
     }
     char buf[512]{};
     const uintptr_t fault_addr = (ep->ExceptionRecord->NumberParameters >= 2)
@@ -77,6 +83,7 @@ LONG WINAPI corona_veh_handler(EXCEPTION_POINTERS* ep) noexcept {
 }
 
 void dump_diagnostics_impl(const char* reason) noexcept {
+    try {
     std::ostringstream oss;
     oss << "=== CoronaMT Diagnostics (" << (reason ? reason : "manual") << ") ===\n";
     oss << "frames=" << corona::host::get_engine_frame_count()
@@ -108,9 +115,12 @@ void dump_diagnostics_impl(const char* reason) noexcept {
         std::fwrite(s.data(), 1, s.size(), f);
         std::fclose(f);
     }
+    } catch (...) {
+    }
 }
 
 unsigned long __stdcall watchdog_thread_proc(void* param) noexcept {
+    try {
     const uint64_t ccd1_mask = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(param));
     if (ccd1_mask != 0) {
         SetThreadAffinityMask(GetCurrentThread(), static_cast<DWORD_PTR>(ccd1_mask));
@@ -138,6 +148,8 @@ unsigned long __stdcall watchdog_thread_proc(void* param) noexcept {
             dump_diagnostics_impl("periodic");
         }
     }
+    } catch (...) {
+    }
     return 0;
 }
 
@@ -150,6 +162,7 @@ extern "C" {
 #pragma comment(linker, "/export:CoronaMT_Shutdown=_CoronaMT_Shutdown@0")
 
 int __stdcall CoronaMT_Initialize() noexcept {
+    try {
     bool expected = false;
     if (!g_initialized.compare_exchange_strong(expected, true, std::memory_order_seq_cst)) {
         return 1;
@@ -157,7 +170,7 @@ int __stdcall CoronaMT_Initialize() noexcept {
 
     g_cfg = corona::host::load_host_config(g_self_module);
     AddVectoredExceptionHandler(1, &corona_veh_handler);
-    corona::host::write_host_log(g_cfg.dll_dir, "=== CoronaMT v0.1.0 (Route-C MT Core) Starting ===");
+    corona::host::write_host_log(g_cfg.dll_dir, "=== CoronaMT v1.0.1 (Route-C MT Core, BattleNet 3 Compatible) Starting ===");
 
     if (!g_cfg.enabled) {
         corona::host::write_host_log(g_cfg.dll_dir, "INFO: Disabled via CoronaMT.ini (enabled=0)");
@@ -188,8 +201,8 @@ int __stdcall CoronaMT_Initialize() noexcept {
 
     // Install hooks in dependency order (LIFO teardown reverses this):
     // 1. Allocator hooks (permanent free/msize first, then alloc)
-    // 2. Pipeline hooks (GameEngine::update / phase / GameLogic::phase)
-    // 3. Subsystem hooks (PartitionManager / CollisionManager)
+    // 2. Pipeline hooks (skipped in default release mode for BattleNet 3 / EnhancerCorona zero-conflict)
+    // 3. Subsystem hooks (PartitionManager / CollisionManager / OffscreenDrawableCull)
     corona::host::install_alloc_hooks(g_cfg);
     corona::host::install_pipeline_hooks(g_cfg, g_sim_jobs);
     corona::host::install_subsystem_hooks(g_cfg, g_sim_jobs);
@@ -201,6 +214,8 @@ int __stdcall CoronaMT_Initialize() noexcept {
     corona::host::install_local_camera_unlocker(g_cfg);
     corona::host::install_lossless_mesh_capturer(g_cfg);
     corona::host::install_local_gpu_swarm_renderer(g_cfg);
+    corona::host::init_local_frame_recorder();
+    corona::host::register_pre_present_extra_callback(&corona::host::on_local_frame_recorder_pre_present);
     corona::host::start_local_sandbox_toolbar(g_cfg, g_cfg.enable_ccd_affinity ? env.topology.ccd1_mask : 0);
 #endif
 
@@ -215,6 +230,9 @@ int __stdcall CoronaMT_Initialize() noexcept {
 
     corona::host::write_host_log(g_cfg.dll_dir, "=== CoronaMT Initialization Complete ===");
     return 1;
+    } catch (...) {
+        return 0;
+    }
 }
 
 void __stdcall CoronaMT_DumpDiagnostics() noexcept {
@@ -224,6 +242,7 @@ void __stdcall CoronaMT_DumpDiagnostics() noexcept {
 }
 
 void __stdcall CoronaMT_Shutdown() noexcept {
+    try {
     if (!g_initialized.exchange(false, std::memory_order_seq_cst)) {
         return;
     }
@@ -237,6 +256,8 @@ void __stdcall CoronaMT_Shutdown() noexcept {
     dump_diagnostics_impl("shutdown");
 #if defined(CORONA_MT_LOCAL_SANDBOX)
     corona::host::stop_local_sandbox_toolbar();
+    corona::host::register_pre_present_extra_callback(nullptr);
+    corona::host::shutdown_local_frame_recorder();
     corona::host::shutdown_local_gpu_swarm_renderer();
     corona::host::shutdown_lossless_mesh_capturer();
 #endif
@@ -250,6 +271,8 @@ void __stdcall CoronaMT_Shutdown() noexcept {
         g_sim_jobs->shutdown();
     }
     corona::host::write_host_log(g_cfg.dll_dir, "=== CoronaMT Shutdown Complete (LIFO) ===");
+    } catch (...) {
+    }
 }
 
 } // extern "C"

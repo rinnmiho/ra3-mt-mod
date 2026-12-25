@@ -218,6 +218,10 @@ bool install_light_opt_hooks(const HostConfig& cfg) noexcept {
         write_host_log(cfg.dll_dir, "INFO: PointLightGrid render optimizer disabled via config");
         return true;
     }
+    if (!base::detect_cpu_features().avx2) {
+        write_host_log(cfg.dll_dir, "INFO: CPU lacks AVX2; skipping AVX2 PointLightGrid hooks (safe fallback)");
+        return true;
+    }
     if (cfg.strict_conflict_check) {
         if (is_known_corona_conflict_address(static_cast<uint32_t>(kAddrAddPointLight)) ||
             is_known_corona_conflict_address(static_cast<uint32_t>(kAddrCollectLightsAABB)) ||

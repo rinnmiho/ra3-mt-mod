@@ -94,6 +94,7 @@ if(CORONA_MT_BUILD_HOST_RA3 AND CMAKE_SIZEOF_VOID_P EQUAL 4)
             host_ra3/swarm/swarm_ra3_native.cpp
             host_ra3/compat/corona_compat.cpp
             host_ra3/local_sandbox/camera_unlocker.cpp
+            host_ra3/local_sandbox/frame_recorder.cpp
             host_ra3/local_sandbox/lossless_mesh_capture.cpp
             host_ra3/local_sandbox/gpu_swarm_renderer.cpp
             host_ra3/local_sandbox/sandbox_toolbar.cpp

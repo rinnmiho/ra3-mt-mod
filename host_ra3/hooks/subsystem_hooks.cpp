@@ -376,6 +376,9 @@ void __fastcall detour_partition_update(void* ecx_this, void* edx_unused) {
     const float prev_d = g_last_drawable_ms.load(std::memory_order_relaxed);
     g_last_drawable_ms.store(prev_d > 0.01f ? (prev_d * 0.85f + dms * 0.15f) : dms, std::memory_order_relaxed);
     g_drawable_frame_ctr.fetch_add(1, std::memory_order_relaxed);
+    if (g_offscreen_drawable_cull) {
+        refresh_live_camera_frustum();
+    }
     telemetry::PipelineProfiler::ScopedStage sc(telemetry::StageId::PartitionUpdate);
     reinterpret_cast<SubsysUpdateFn>(g_hook_partition.trampoline)(ecx_this, edx_unused);
 }
@@ -388,17 +391,23 @@ void __fastcall detour_collision_update(void* ecx_this, void* edx_unused) {
     }
     telemetry::PipelineProfiler::ScopedStage sc(telemetry::StageId::CollisionUpdate);
     if (g_mt_collision_enabled && g_broadphase && g_pairs_buf && g_narrow_buf) {
-        run_mt_collision_update(ecx_this);
-    } else {
-        reinterpret_cast<SubsysUpdateFn>(g_hook_collision.trampoline)(ecx_this, edx_unused);
+        try {
+            run_mt_collision_update(ecx_this);
+            return;
+        } catch (...) {
+            g_mt_collision_enabled = false;
+        }
     }
+    reinterpret_cast<SubsysUpdateFn>(g_hook_collision.trampoline)(ecx_this, edx_unused);
 }
 
 } // namespace
 
 bool install_subsystem_hooks(const HostConfig& cfg, job::JobSystem* jobs) noexcept {
+    try {
     g_jobs = jobs;
-    g_mt_collision_enabled = cfg.enable_mt_collision;
+    const bool cpu_avx2 = base::detect_cpu_features().avx2;
+    g_mt_collision_enabled = cfg.enable_mt_collision && cpu_avx2;
     g_offscreen_drawable_cull = cfg.enable_offscreen_drawable_cull;
     g_dense_neighbor_cap = cfg.multiplayer_safe ? 0u : cfg.collision_dense_neighbor_cap;
     LARGE_INTEGER freq{};
@@ -408,19 +417,26 @@ bool install_subsystem_hooks(const HostConfig& cfg, job::JobSystem* jobs) noexce
 
     if (!cfg.enable_subsystem_hooks) return true;
 
-    if (!g_broadphase)    g_broadphase    = new spatial::ParallelAabbBroadphase();
-    if (!g_pairs_buf)     g_pairs_buf     = new std::vector<spatial::AabbPair>();
-    if (!g_narrow_buf)    g_narrow_buf    = new std::vector<NarrowResult>();
-    if (!g_unit_contacts) g_unit_contacts = new std::vector<uint8_t>();
+    if (cfg.enable_mt_collision && !cpu_avx2) {
+        write_host_log(cfg.dll_dir, "INFO: CPU lacks AVX2; disabling MT-AVX2 CollisionGrid (safe fallback)");
+    }
+    if (g_mt_collision_enabled) {
+        if (!g_broadphase)    g_broadphase    = new spatial::ParallelAabbBroadphase();
+        if (!g_pairs_buf)     g_pairs_buf     = new std::vector<spatial::AabbPair>();
+        if (!g_narrow_buf)    g_narrow_buf    = new std::vector<NarrowResult>();
+        if (!g_unit_contacts) g_unit_contacts = new std::vector<uint8_t>();
+    }
 
     auto& mgr = HookManager::instance();
     bool ok = true;
     ok &= mgr.register_and_install(&g_hook_partition, &g_gate_subsys, "PartitionMgr::update_00994E50",
         addr::kPartitionUpdate, reinterpret_cast<uintptr_t>(&detour_partition_update),
         kPrologue994E50, sizeof(kPrologue994E50));
-    ok &= mgr.register_and_install(&g_hook_collision, &g_gate_subsys, "CollisionGrid::update_00998880",
-        addr::kCollisionUpdate, reinterpret_cast<uintptr_t>(&detour_collision_update),
-        kPrologue998880, sizeof(kPrologue998880));
+    if (g_mt_collision_enabled || cfg.enable_profiler) {
+        ok &= mgr.register_and_install(&g_hook_collision, &g_gate_subsys, "CollisionGrid::update_00998880",
+            addr::kCollisionUpdate, reinterpret_cast<uintptr_t>(&detour_collision_update),
+            kPrologue998880, sizeof(kPrologue998880));
+    }
     if (cfg.enable_offscreen_drawable_cull) {
         ok &= mgr.register_and_install(&g_hook_drawable_update, &g_gate_subsys, "Drawable::update_0053A730",
             addr::kDrawableUpdate, reinterpret_cast<uintptr_t>(&detour_drawable_update),
@@ -430,9 +446,12 @@ bool install_subsystem_hooks(const HostConfig& cfg, job::JobSystem* jobs) noexce
     write_host_log(cfg.dll_dir, ok
         ? (g_mt_collision_enabled
             ? "OK: Subsystem hooks installed (PartitionMgr 0x00994E50 / MT-AVX2 CollisionGrid 0x00998880 / OffscreenDrawableCull 0x0053A730)"
-            : "OK: Subsystem hooks installed (PartitionMgr 0x00994E50 / Profiling CollisionGrid 0x00998880)")
+            : "OK: Subsystem hooks installed (PartitionMgr 0x00994E50 / OffscreenDrawableCull 0x0053A730; CollisionGrid native)")
         : "WARN: One or more subsystem hooks skipped");
     return ok;
+    } catch (...) {
+        return false;
+    }
 }
 
 CollisionTickTelemetry get_last_collision_telemetry() noexcept {

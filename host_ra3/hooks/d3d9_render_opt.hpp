@@ -33,8 +33,9 @@ using BeginSceneExtraCb = void(*)(IDirect3DDevice9* dev) noexcept;
 bool install_d3d9_render_optimizer(const HostConfig& cfg) noexcept;
 void shutdown_d3d9_render_optimizer() noexcept;
 
-// Allows local sandbox renderer to share the single 0x009CCF40 BeginScene hook cleanly.
+// Allows local sandbox renderer/recorder to share the single 0x009CCF40 BeginScene / Present hooks cleanly.
 void register_begin_scene_extra_callback(BeginSceneExtraCb cb) noexcept;
+void register_pre_present_extra_callback(BeginSceneExtraCb cb) noexcept;
 
 // Invalidate shadow state cache (e.g. after custom GPU pass modifies device state directly).
 void invalidate_d3d9_render_state_cache() noexcept;

@@ -9,6 +9,7 @@ namespace {
 // Key EnhancerCorona.dll (FUN_10070ab0) & RA3LuaBridge.dll (FUN_10041f80/100212b0)
 // conflict addresses near our hook domains (allocator wrappers, render init, GameLogic mid-text).
 constexpr uint32_t kKnownConflictAddrs[] = {
+    0x00416830u,                           // RA3BattleNet NativeDll.dll V4 verified prologue (0x00416830)
     0x00416970u, 0x00416A00u, 0x00418270u, // EnhancerCorona allocator callers
     0x004FA30Du,                           // EnhancerCorona mid-GameLogic
     0x00602F50u, 0x0062C500u,              // EnhancerCorona engine hooks

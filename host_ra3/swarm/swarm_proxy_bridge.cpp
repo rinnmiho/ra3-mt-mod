@@ -174,6 +174,14 @@ void hide_all_pooled_drawables() noexcept {
 
 } // namespace
 
+void refresh_live_camera_frustum() noexcept {
+    corona::swarm::Frustum4Planes frustum{};
+    if (read_live_w3d_frustum_seh(200.0f, frustum)) {
+        g_cached_live_frustum = frustum;
+        g_has_cached_frustum.store(true, std::memory_order_release);
+    }
+}
+
 bool get_cached_live_camera_frustum(float out_planes_4x4[16]) noexcept {
     if (!g_has_cached_frustum.load(std::memory_order_acquire)) return false;
     for (int p = 0; p < 4; ++p) {

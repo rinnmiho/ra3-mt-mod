@@ -12,7 +12,6 @@ namespace corona::host {
 namespace {
 using LiteAllocFn        = void*(__cdecl*)(size_t);
 using LiteAllocAlignedFn = void*(__cdecl*)(size_t, size_t, size_t);
-using LiteFreeFn         = void(__cdecl*)(void*);
 using LiteMsizeFn        = size_t(__cdecl*)(void*);
 using LiteFreeCsFn       = int(__cdecl*)(void*, void*, size_t, LPCRITICAL_SECTION);
 using EaGenFreeFn        = void(__fastcall*)(void* ecx_this, void* edx_unused, void* ptr);
@@ -20,9 +19,12 @@ using EaGenChunkSizeFn   = size_t(__fastcall*)(void* ecx_this, void* edx_unused,
 using EaGenUsableSizeFn  = size_t(__fastcall*)(void* ecx_this, void* edx_unused, void* ptr);
 
 // Exact verified prologues from dumpbin /disasm on ra3_1.12.game
+// Note: 0x00416830 (kLiteFree) is intentionally NOT patched because BattleNet 3 NativeDll.dll (V4)
+// strictly verifies its 5-byte prologue at startup and calls __fastfail (0xC0000409) if modified.
+// All calls to 0x00416830 invoke 0x00A6D2A0 (kEaGenChunkSize) and 0x00A6DDE0 (kEaGenFree), which
+// are permanently hooked below so 100% of TLS slab blocks are intercepted safely with zero conflict.
 constexpr uint8_t kPrologue416720[8]  = {0x56, 0x57, 0x8B, 0x3D, 0x98, 0x75, 0xCD, 0x00};
 constexpr uint8_t kPrologue4167A0[8]  = {0x56, 0x57, 0x8B, 0x3D, 0x98, 0x75, 0xCD, 0x00};
-constexpr uint8_t kPrologue416830[5]  = {0xA1, 0x98, 0x75, 0xCD, 0x00};
 constexpr uint8_t kPrologue416880[5]  = {0xA1, 0x98, 0x75, 0xCD, 0x00};
 constexpr uint8_t kPrologue416C70[7]  = {0x53, 0x55, 0x56, 0x8B, 0x74, 0x24, 0x1C};
 constexpr uint8_t kPrologueA6DDE0[10] = {0x56, 0x57, 0x8B, 0xF9, 0x8B, 0xB7, 0xE8, 0x04, 0x00, 0x00};
@@ -31,7 +33,6 @@ constexpr uint8_t kPrologueA6D230[7]  = {0x56, 0x8B, 0xB1, 0xE8, 0x04, 0x00, 0x0
 
 InlineHook g_hook_alloc{};
 InlineHook g_hook_alloc_aligned{};
-InlineHook g_hook_free{};
 InlineHook g_hook_msize{};
 InlineHook g_hook_free_cs{};
 InlineHook g_hook_ea_free{};
@@ -63,16 +64,6 @@ void* __cdecl detour_lite_alloc_aligned(size_t size, size_t alignment, size_t of
     }
     telemetry::PipelineProfiler::ScopedStage sc(telemetry::StageId::AllocSlowPath);
     return reinterpret_cast<LiteAllocAlignedFn>(g_hook_alloc_aligned.trampoline)(size, alignment, offset);
-}
-
-void __cdecl detour_lite_free(void* ptr) {
-    if (!ptr) return;
-    // Ownership check stays live permanently (even after alloc gate disables on exit)
-    // so blocks allocated during gameplay never hit EA's GeneralAllocator::Free!
-    if (alloc::TlsSlabAllocator::instance().try_free(ptr)) {
-        return;
-    }
-    reinterpret_cast<LiteFreeFn>(g_hook_free.trampoline)(ptr);
 }
 
 size_t __cdecl detour_lite_msize(void* ptr) {
@@ -144,9 +135,6 @@ bool install_alloc_hooks(const HostConfig& cfg) noexcept {
     ok &= mgr.register_and_install(&g_hook_ea_usable_size, &g_gate_free, "ea_gen_usablesize_00A6D230",
         addr::kEaGenUsableSize, reinterpret_cast<uintptr_t>(&detour_ea_gen_usable_size),
         kPrologueA6D230, sizeof(kPrologueA6D230), true);
-    ok &= mgr.register_and_install(&g_hook_free, &g_gate_free, "lite_free_00416830",
-        addr::kLiteFree, reinterpret_cast<uintptr_t>(&detour_lite_free),
-        kPrologue416830, sizeof(kPrologue416830), true);
     ok &= mgr.register_and_install(&g_hook_msize, &g_gate_free, "lite_msize_00416880",
         addr::kLiteMsize, reinterpret_cast<uintptr_t>(&detour_lite_msize),
         kPrologue416880, sizeof(kPrologue416880), true);
@@ -166,7 +154,7 @@ bool install_alloc_hooks(const HostConfig& cfg) noexcept {
         kPrologue4167A0, sizeof(kPrologue4167A0), false);
 
     write_host_log(cfg.dll_dir, ok
-        ? "OK: TLS Slab Allocator hooks installed (0x00416720/A0/830/880/C70 -> lock-free)"
+        ? "OK: TLS Slab Allocator hooks installed (0x00416720/A0/880/C70 + 0x00A6DDE0/D2A0/D230; 0x00416830 untouched for BattleNet 3)"
         : "WARN: Partial failure installing alloc hooks");
     return ok;
 }

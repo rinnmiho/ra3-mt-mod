@@ -18,6 +18,9 @@ void tick_swarm_proxy_bridge(uint64_t logic_tick, uint64_t engine_frames) noexce
 // Safe teardown before HookManager LIFO uninstall.
 void shutdown_swarm_proxy_bridge() noexcept;
 
+// Refreshes the cached live 4-plane W3D camera frustum (safe to call from PartitionMgr::update).
+void refresh_live_camera_frustum() noexcept;
+
 // Exposes the cached live 4-plane W3D camera frustum (16 floats: [nx,ny,nz,d]*4)
 // so normal-match off-screen Drawable throttling can cull off-screen Drawables cleanly.
 bool get_cached_live_camera_frustum(float out_planes_4x4[16]) noexcept;

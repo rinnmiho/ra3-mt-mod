@@ -212,11 +212,11 @@ int do_install(const std::wstring& data_dir) {
         }
     }
     show_msg(
-        L"CoronaMT v1.0 安装成功！\n\n"
+        L"CoronaMT v1.0.1 安装成功！\n\n"
         L"已写入目录：" + data_dir + L"\n"
         L"已安装文件：CoronaMT.dll、winmm.dll、CoronaMT.ini\n\n"
-        L"现在直接用日冕启动器或原版启动器正常启动游戏即可自动加载优化。\n"
-        L"（默认已开启单边联机安全模式，不影响联机与录像回放；再次运行本程序可一键更新或卸载）",
+        L"现在直接用日冕启动器、战网 3 (RA3BattleNet) 或原版启动器启动游戏即可自动加载优化。\n"
+        L"（默认已开启单边联机安全模式并完整兼容战网 3，不影响联机与录像回放；再次运行本程序可一键更新或卸载）",
         L"CoronaMT 安装完成", MB_ICONINFORMATION);
     return 0;
 }

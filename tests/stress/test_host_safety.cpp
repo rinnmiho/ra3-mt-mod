@@ -48,23 +48,26 @@ int __cdecl detour_b(int x) {
 }
 
 void test_conflict_audit() {
-    // Must flag known EnhancerCorona / RA3LuaBridge sites
+    // Must flag known EnhancerCorona / RA3LuaBridge / BattleNet 3 NativeDll V4 sites
     CHECK(corona::host::is_known_corona_conflict_address(0x00416A00u));
     CHECK(corona::host::is_known_corona_conflict_address(0x009C9880u));
     CHECK(corona::host::is_known_corona_conflict_address(0x004FA30Du));
+    CHECK(corona::host::is_known_corona_conflict_address(corona::host::addr::kLiteFree)); // BattleNet 3 V4 verified!
 
     // Must ALLOW all our verified RA3 1.12 hook targets!
     CHECK(!corona::host::is_known_corona_conflict_address(corona::host::addr::kLiteAlloc));
     CHECK(!corona::host::is_known_corona_conflict_address(corona::host::addr::kLiteAllocAligned));
-    CHECK(!corona::host::is_known_corona_conflict_address(corona::host::addr::kLiteFree));
     CHECK(!corona::host::is_known_corona_conflict_address(corona::host::addr::kLiteMsize));
     CHECK(!corona::host::is_known_corona_conflict_address(corona::host::addr::kLiteFreeCs));
+    CHECK(!corona::host::is_known_corona_conflict_address(corona::host::addr::kEaGenFree));
+    CHECK(!corona::host::is_known_corona_conflict_address(corona::host::addr::kEaGenChunkSize));
+    CHECK(!corona::host::is_known_corona_conflict_address(corona::host::addr::kEaGenUsableSize));
     CHECK(!corona::host::is_known_corona_conflict_address(corona::host::addr::kGameEngineUpdate));
     CHECK(!corona::host::is_known_corona_conflict_address(corona::host::addr::kGameEnginePhase));
     CHECK(!corona::host::is_known_corona_conflict_address(corona::host::addr::kGameLogicPhase));
     CHECK(!corona::host::is_known_corona_conflict_address(corona::host::addr::kPartitionUpdate));
     CHECK(!corona::host::is_known_corona_conflict_address(corona::host::addr::kCollisionUpdate));
-    std::printf("  [PASS] EnhancerCorona / RA3LuaBridge conflict whitelist audit\n");
+    std::printf("  [PASS] EnhancerCorona / RA3LuaBridge / BattleNet 3 conflict whitelist audit\n");
 }
 
 void test_inline_hook_and_lifo_teardown() {

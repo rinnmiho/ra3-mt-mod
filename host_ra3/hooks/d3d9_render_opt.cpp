@@ -67,6 +67,7 @@ std::string g_dll_dir;
 bool g_cache_enabled = true;
 bool g_profiler_enabled = false;
 std::atomic<BeginSceneExtraCb> g_extra_cb{nullptr};
+std::atomic<BeginSceneExtraCb> g_pre_present_cb{nullptr};
 
 void** g_vtbl = nullptr;
 void** g_sb_vtbl = nullptr;
@@ -189,6 +190,9 @@ HRESULT WINAPI dt_EndScene(IDirect3DDevice9* dev) {
 }
 
 HRESULT WINAPI dt_Present(IDirect3DDevice9* dev, const RECT* sr, const RECT* dr, HWND hw, const RGNDATA* rg) {
+    if (auto cb = g_pre_present_cb.load(std::memory_order_acquire)) {
+        cb(dev);
+    }
     LARGE_INTEGER t0{}, t1{};
     QueryPerformanceCounter(&t0);
     const HRESULT hr = g_oPresent(dev, sr, dr, hw, rg);
@@ -388,7 +392,7 @@ HRESULT WINAPI dt_SetFreq(IDirect3DDevice9* dev, UINT idx, UINT freq) {
 }
 
 HRESULT WINAPI dt_SetVSC(IDirect3DDevice9* dev, UINT start, const float* data, UINT count) {
-    if (g_cache_enabled && !g_sc.recording_sb && data && count > 0u && start + count <= 256u) {
+    if (g_cache_enabled && !g_sc.recording_sb && data && count > 0u && start < 256u && count <= 256u - start) {
         g_cf_total.fetch_add(1, std::memory_order_relaxed);
         bool all_valid = true;
         for (UINT i = 0; i < count; ++i) {
@@ -407,7 +411,7 @@ HRESULT WINAPI dt_SetVSC(IDirect3DDevice9* dev, UINT start, const float* data, U
 }
 
 HRESULT WINAPI dt_SetPSC(IDirect3DDevice9* dev, UINT start, const float* data, UINT count) {
-    if (g_cache_enabled && !g_sc.recording_sb && data && count > 0u && start + count <= 224u) {
+    if (g_cache_enabled && !g_sc.recording_sb && data && count > 0u && start < 224u && count <= 224u - start) {
         g_cf_total.fetch_add(1, std::memory_order_relaxed);
         bool all_valid = true;
         for (UINT i = 0; i < count; ++i) {
@@ -577,11 +581,16 @@ bool install_d3d9_render_optimizer(const HostConfig& cfg) noexcept {
 
 void shutdown_d3d9_render_optimizer() noexcept {
     g_extra_cb.store(nullptr, std::memory_order_seq_cst);
+    g_pre_present_cb.store(nullptr, std::memory_order_seq_cst);
     detach_d3d9_vtable();
 }
 
 void register_begin_scene_extra_callback(BeginSceneExtraCb cb) noexcept {
     g_extra_cb.store(cb, std::memory_order_release);
+}
+
+void register_pre_present_extra_callback(BeginSceneExtraCb cb) noexcept {
+    g_pre_present_cb.store(cb, std::memory_order_release);
 }
 
 void invalidate_d3d9_render_state_cache() noexcept {

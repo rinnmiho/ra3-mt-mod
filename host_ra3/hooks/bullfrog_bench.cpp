@@ -500,11 +500,13 @@ void tick_bullfrog_benchmark(uint64_t logic_tick, uint64_t engine_frames) noexce
                         const ptrdiff_t mc = (mb && me >= mb) ? (me - mb) : 0;
                         char mdbg[512]{};
                         int pos_c = std::snprintf(mdbg, sizeof(mdbg), "COLLIDE_MODS count=%d:", static_cast<int>(mc));
-                        for (ptrdiff_t k = 0; k < mc && k < 8; ++k) {
+                        for (ptrdiff_t k = 0; k < mc && k < 8 && pos_c > 0 && static_cast<size_t>(pos_c) < sizeof(mdbg); ++k) {
                             void* mod = mb[k];
                             void** vt = mod ? *reinterpret_cast<void***>(mod) : nullptr;
-                            pos_c += std::snprintf(mdbg + pos_c, sizeof(mdbg) - pos_c,
-                                                   " [%d]vt=%p fn0=%p", static_cast<int>(k), vt, vt ? vt[0] : nullptr);
+                            const int n_add = std::snprintf(mdbg + pos_c, sizeof(mdbg) - static_cast<size_t>(pos_c),
+                                                            " [%d]vt=%p fn0=%p", static_cast<int>(k), vt, vt ? vt[0] : nullptr);
+                            if (n_add <= 0) break;
+                            pos_c += n_add;
                         }
                         append_bench_log(mdbg);
                     }

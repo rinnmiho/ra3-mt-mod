@@ -17,12 +17,22 @@ bool read_ini_bool(const char* ini, const char* key, bool def_val) noexcept {
 
 HostConfig load_host_config(void* hmodule) noexcept {
     HostConfig cfg{};
-    char path[MAX_PATH]{};
-    if (GetModuleFileNameA(static_cast<HMODULE>(hmodule), path, MAX_PATH) > 0) {
-        std::string full(path);
-        const size_t slash = full.find_last_of("\\/");
-        if (slash != std::string::npos) {
-            cfg.dll_dir = full.substr(0, slash);
+    try {
+    wchar_t wpath[MAX_PATH + 4]{};
+    const DWORD wlen = GetModuleFileNameW(static_cast<HMODULE>(hmodule), wpath, MAX_PATH);
+    if (wlen > 0 && wlen < MAX_PATH) {
+        DWORD slash = 0;
+        for (DWORD i = wlen; i > 0; --i) {
+            if (wpath[i - 1] == L'\\' || wpath[i - 1] == L'/') {
+                slash = i - 1;
+                break;
+            }
+        }
+        if (slash > 0) {
+            wpath[slash] = L'\0';
+            char abuf[MAX_PATH * 2]{};
+            const int n = WideCharToMultiByte(CP_ACP, 0, wpath, -1, abuf, static_cast<int>(sizeof(abuf)), nullptr, nullptr);
+            if (n > 1) cfg.dll_dir.assign(abuf);
         }
     }
     if (cfg.dll_dir.empty()) {
@@ -66,10 +76,13 @@ HostConfig load_host_config(void* hmodule) noexcept {
         cfg.unlimited_camera_zoom = read_ini_bool(p, "unlimited_camera_zoom", cfg.unlimited_camera_zoom);
 #endif
     }
+    } catch (...) {
+    }
     return cfg;
 }
 
 void write_host_log(const std::string& dir, const std::string& line) noexcept {
+    try {
     const std::string log_path = dir + "\\CoronaMT.log";
     FILE* f = std::fopen(log_path.c_str(), "ab");
     if (!f) return;
@@ -78,6 +91,8 @@ void write_host_log(const std::string& dir, const std::string& line) noexcept {
     std::fprintf(f, "[%02u:%02u:%02u.%03u] %s\r\n",
                  st.wHour, st.wMinute, st.wSecond, st.wMilliseconds, line.c_str());
     std::fclose(f);
+    } catch (...) {
+    }
 }
 
 } // namespace corona::host

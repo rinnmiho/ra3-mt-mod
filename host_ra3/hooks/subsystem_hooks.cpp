@@ -48,7 +48,8 @@ InlineHook g_hook_collision{};
 base::ShutdownGate g_gate_subsys{};
 
 job::JobSystem* g_jobs = nullptr;
-bool g_mt_collision_enabled = true;
+bool g_mt_collision_enabled = false;
+bool g_multiplayer_safe = true;
 uint32_t g_dense_neighbor_cap = 6;
 spatial::ParallelAabbBroadphase* g_broadphase = nullptr;
 std::vector<spatial::AabbPair>* g_pairs_buf = nullptr;
@@ -383,6 +384,18 @@ void __fastcall detour_partition_update(void* ecx_this, void* edx_unused) {
     reinterpret_cast<SubsysUpdateFn>(g_hook_partition.trampoline)(ecx_this, edx_unused);
 }
 
+inline bool is_live_multiplayer_match() noexcept {
+    constexpr uintptr_t kAddrTheGameLogic = 0x00CD8CE4u;
+    const auto* gl = *reinterpret_cast<const uint8_t* const*>(kAddrTheGameLogic);
+    if (gl) {
+        // GameLogic + 0x148 == 1 in online/LAN multiplayer matches (verified on ra3_1.12.game)
+        if (*reinterpret_cast<const uint32_t*>(gl + 0x148u) == 1u) {
+            return true;
+        }
+    }
+    return false;
+}
+
 void __fastcall detour_collision_update(void* ecx_this, void* edx_unused) {
     base::ShutdownGate::FlightGuard fg(g_gate_subsys);
     if (!fg) {
@@ -390,7 +403,8 @@ void __fastcall detour_collision_update(void* ecx_this, void* edx_unused) {
         return;
     }
     telemetry::PipelineProfiler::ScopedStage sc(telemetry::StageId::CollisionUpdate);
-    if (g_mt_collision_enabled && g_broadphase && g_pairs_buf && g_narrow_buf) {
+    if (g_mt_collision_enabled && g_broadphase && g_pairs_buf && g_narrow_buf &&
+        !(g_multiplayer_safe && is_live_multiplayer_match())) {
         try {
             run_mt_collision_update(ecx_this);
             return;
@@ -407,6 +421,7 @@ bool install_subsystem_hooks(const HostConfig& cfg, job::JobSystem* jobs) noexce
     try {
     g_jobs = jobs;
     const bool cpu_avx2 = base::detect_cpu_features().avx2;
+    g_multiplayer_safe = cfg.multiplayer_safe;
     g_mt_collision_enabled = cfg.enable_mt_collision && cpu_avx2;
     g_offscreen_drawable_cull = cfg.enable_offscreen_drawable_cull;
     g_dense_neighbor_cap = cfg.multiplayer_safe ? 0u : cfg.collision_dense_neighbor_cap;

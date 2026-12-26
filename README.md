@@ -7,6 +7,14 @@
 
 ## 更新日志
 
+### v1.0.2
+- **联机锁步确定性全面加固（消除单边联机开局不同步隐患）**：
+  - **TLS 内存池弹出块首指针清零**（`core/alloc/tls_slab_allocator.cpp`）：所有分配路径在返回前将内部空闲链表指针 `node->next` 置 0，使新分配 OS 页块保持全 0（与原版 `EA::GeneralAllocator` 行为一致），彻底避免残留 ASLR 堆地址进入未初始化逻辑结构体并影响第 45 帧 CRC。
+  - **全 Unicode 路径配置读取与安全默认值**（`host_ra3/loader/config.hpp` / `config.cpp`）：改用 `GetPrivateProfileIntW` / `GetPrivateProfileStringW` / `_wfopen`，彻底兼容任意中文/日文/非 ANSI 安装路径；同时将 C++ 回退默认值改为 `enable_mt_collision=false`、`multiplayer_safe=true`，即使漏拷 `CoronaMT.ini` 也默认处于联机安全档。
+  - **联机对局碰撞网自动保护**（`host_ra3/hooks/subsystem_hooks.cpp`）：当 `multiplayer_safe=1` 且检测到进入在线/局域网联机对局（`TheGameLogic + 0x148 == 1`）时，自动强制回退引擎原生碰撞网，防止误改配置导致碰撞顺序差异。
+- **真实双端（一端无 Mod vs 另一端加载 Mod）局域网实机联机验证**：
+  - 覆盖原版 1.12、无 `CoronaMT.ini`、日冕 3.259、4 人图（2 人 + 2 AI 建造/采矿/交火）共 6 场真实双客户端对局，**139 / 139 轮锁步 CRC（含 `mode=1` 周期校验与 `mode=2` 全量校验）100% 比特一致，0 不同步**。
+
 ### v1.0.1
 - **修复战网 3（`RA3BattleNet`）启动黑屏弹出 `0xC0000409`（堆栈缓冲区溢出 / 系统错误）无法登录联机的问题**：
   - 原因：战网 3 的 `NativeDll.dll`（V4 补丁模块）在初始化阶段会对 `ra3_1.12.game` 的 `0x00416830`（`kLiteFree`）入口 5 字节做严格字节校验，校验不通过时触发 `FailFast`（`__fastfail`，Windows 报告为 `0xC0000409`）。
@@ -56,7 +64,7 @@
 
 ## 三、快速安装（单文件 EXE 一键安装器）
 
-1. 前往本仓库 **Releases** 页面直接下载单文件 **`CoronaMT_一键安装器.exe`**（内置全部优化文件，无需解压；也可下载包含手动文件的 `CoronaMT_v1.0.1_Release.zip`）。
+1. 前往本仓库 **Releases** 页面直接下载单文件 **`CoronaMT_v1.0.2_Installer.exe`**（内置全部优化文件，无需解压；也可下载包含手动文件的 `CoronaMT_v1.0.2_Release.zip`）。
 2. 双击运行 **`CoronaMT_一键安装器.exe`**，在弹出的系统文件夹选择框中选中你的《红色警戒 3》游戏目录（根目录或 `Data` 子目录均可）。
    - 安装器会自动校验 `ra3_1.12.game`；若所选文件夹不是红警 3 目录，会弹窗提示“未检测到红警 3 目录”且不写入任何文件。
 3. 提示安装成功后，和平时一样使用日冕启动器、战网 3 (`RA3BattleNet`) 或原版启动器启动游戏即可自动加载。

@@ -109,8 +109,8 @@ void dump_diagnostics_impl(const char* reason) noexcept {
     }
     oss << corona::base::CapacityLedger::instance().format_report();
 
-    const std::string report_path = g_cfg.dll_dir + "\\CoronaMT_profile.log";
-    if (FILE* f = std::fopen(report_path.c_str(), "ab")) {
+    const std::wstring report_path_w = g_cfg.dll_dir_w + L"\\CoronaMT_profile.log";
+    if (FILE* f = _wfopen(report_path_w.c_str(), L"ab")) {
         const std::string s = oss.str();
         std::fwrite(s.data(), 1, s.size(), f);
         std::fclose(f);
@@ -170,7 +170,7 @@ int __stdcall CoronaMT_Initialize() noexcept {
 
     g_cfg = corona::host::load_host_config(g_self_module);
     AddVectoredExceptionHandler(1, &corona_veh_handler);
-    corona::host::write_host_log(g_cfg.dll_dir, "=== CoronaMT v1.0.1 (Route-C MT Core, BattleNet 3 Compatible) Starting ===");
+    corona::host::write_host_log(g_cfg.dll_dir, "=== CoronaMT v1.0.2 (Route-C MT Core, BattleNet 3 + MP Lockstep Hardened) Starting ===");
 
     if (!g_cfg.enabled) {
         corona::host::write_host_log(g_cfg.dll_dir, "INFO: Disabled via CoronaMT.ini (enabled=0)");

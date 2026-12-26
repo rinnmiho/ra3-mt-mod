@@ -144,9 +144,12 @@ void* TlsSlabAllocator::alloc(size_t size) noexcept {
     if (!tc) return nullptr;
 
     // Fast path: pure thread-local pop (ZERO locks, ZERO atomics!)
+    // Clear intrusive freelist pointer in bytes [0..sizeof(void*)-1] so fresh OS-zeroed
+    // superblock slots never leak ASLR heap pointers into uninitialized caller fields (lockstep CRC safe).
     FreeNode* node = tc->bins[cls];
     if (node) {
         tc->bins[cls] = node->next;
+        node->next = nullptr;
         ++tc->local_allocs;
         return node;
     }
@@ -156,6 +159,7 @@ void* TlsSlabAllocator::alloc(size_t size) noexcept {
         FreeNode* remote = sb->remote_free_head.exchange(nullptr, std::memory_order_acquire);
         if (remote) {
             tc->bins[cls] = remote->next;
+            remote->next = nullptr;
             ++tc->local_allocs;
             return remote;
         }
@@ -171,6 +175,7 @@ void* TlsSlabAllocator::alloc(size_t size) noexcept {
     FreeNode* first = sb->local_free_head;
     sb->local_free_head = nullptr;
     tc->bins[cls] = first->next;
+    first->next = nullptr;
     ++tc->local_allocs;
     return first;
 }

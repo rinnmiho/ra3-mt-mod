@@ -11,11 +11,11 @@ struct HostConfig {
     bool enable_ccd_affinity = true;
     bool enable_pipeline_hooks = true;
     bool enable_subsystem_hooks = true;
-    bool enable_mt_collision = true;       // Replace 3-axis SAP with CCD0 AVX2 2D-grid 3D AABB broadphase
+    bool enable_mt_collision = false;      // Safe MP default: native CollisionGrid unless explicitly opted-in for SP/LAN
     bool enable_offscreen_drawable_cull = true; // Throttle off-screen Drawable::updateDrawable (0x0053A730) 1-in-8 in normal play
     bool enable_d3d9_state_cache = true;   // Frame-scoped D3D9 state & shader-constant dedup cache (100% lossless & MP-safe)
     bool enable_light_grid_opt = true;     // AVX2 2D Spatial Hash Grid for T_RENDER point-light add/query (100% lossless & MP-safe)
-    bool multiplayer_safe = false;         // When 1, disables time-budgeted collision cutoff for strict lockstep determinism
+    bool multiplayer_safe = true;          // Safe MP default: strict lockstep determinism & native collision in online/LAN MP
     bool enable_profiler = false;          // Default OFF in production (zero QPC overhead)
     bool enable_va_watchdog = true;
     bool strict_conflict_check = true;
@@ -37,9 +37,11 @@ struct HostConfig {
     bool unlimited_camera_zoom = true;     // Local-only unlimited camera zoom-out & borderless pan
 #endif
     std::string dll_dir;
+    std::wstring dll_dir_w;
 };
 
 HostConfig load_host_config(void* hmodule) noexcept;
 void write_host_log(const std::string& dir, const std::string& line) noexcept;
+void write_host_log_w(const std::wstring& dir_w, const std::string& line) noexcept;
 
 } // namespace corona::host

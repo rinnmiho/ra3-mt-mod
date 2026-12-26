@@ -58,20 +58,21 @@
 | 纯原版 vs `CoronaMT` 默认联机安全档（5 项优化） | **60 / 60 (100%)** | `0x0036822E` | **0 Desync（支持单边安装联机）** |
 | 纯原版 vs `CoronaMT` 全开（含 8 线程 AVX2 碰撞） | **60 / 60 (100%)** | `0x0036822E` | **0 Desync** |
 
-- **默认配置**（`multiplayer_safe=1`，`enable_mt_collision=0`）：仅启用 5 项 100% 纯客户端无损优化（光源网格、D3D9 去重、屏外动画降频、TLS 内存池、CCD0 绑核），**单边安装与未装补丁玩家联机 0 不同步，完整兼容录像回放**。
-- 单人遭遇战或全员安装同版开黑时，可在 `CoronaMT.ini` 中将 `enable_mt_collision=1` 额外启用 8 线程 AVX2 碰撞。
+- **默认配置**（`multiplayer_safe=1`，`enable_mt_collision=0`）：仅启用 5 项纯客户端无损优化（光源网格、D3D9 去重、屏外动画降频、TLS 内存池、CCD0 绑核），**本地双端与单机实测未见不同步，录像回放正常**。
+- 单人遭遇战或局域网全员安装同版开黑时，可在 `CoronaMT.ini` 中将 `enable_mt_collision=1` 额外启用 8 线程 AVX2 碰撞（联机保护开启时进联机对局会自动回退原生碰撞）。
 
 ---
 
-## 三、快速安装（单文件 EXE 一键安装器）
+## 三、快速安装（单文件 EXE 一键安装器 · 支持 GitHub 在线拉取最新版）
 
-1. 前往本仓库 **Releases** 页面直接下载单文件 **`CoronaMT_v1.0.2_Installer.exe`**（内置全部优化文件，无需解压；也可下载包含手动文件的 `CoronaMT_v1.0.2_Release.zip`）。
-2. 双击运行 **`CoronaMT_一键安装器.exe`**，在弹出的系统文件夹选择框中选中你的《红色警戒 3》游戏目录（根目录或 `Data` 子目录均可）。
+1. 前往本仓库 **Releases** 页面下载单文件 **`CoronaMT_v1.0.2_Installer.exe`**（也可下载手动解压包 `CoronaMT_v1.0.2_Release.zip`）。
+2. 双击运行 **`CoronaMT_v1.0.2_Installer.exe`**，在弹出的系统文件夹选择框中选中你的《红色警戒 3》游戏目录（根目录或 `Data` 子目录均可）。
    - 安装器会自动校验 `ra3_1.12.game`；若所选文件夹不是红警 3 目录，会弹窗提示“未检测到红警 3 目录”且不写入任何文件。
+   - **内置 GitHub 在线拉取**：运行后会自动通过原生 `WinHTTP`（自动识别系统代理，支持 GitHub API 与 Releases 页面重定向双兜底）查询本仓库最新版本，可一键在线拉取最新 `Release.zip` 安装；若当前网络未连上 GitHub，则自动回退使用安装器内置离线版完成安装。
 3. 提示安装成功后，和平时一样使用日冕启动器、战网 3 (`RA3BattleNet`) 或原版启动器启动游戏即可自动加载。
-4. **一键更新 / 卸载**：再次双击 **`CoronaMT_一键安装器.exe`** 并选择同一红警 3 目录，即可一键覆盖更新或彻底卸载还原（也可手动删除 `Data\` 中的 `CoronaMT.dll`、`winmm.dll`、`CoronaMT.ini`）。
+4. **一键更新 / 卸载**：再次双击 **`CoronaMT_v1.0.2_Installer.exe`** 并选择同一红警 3 目录，即可一键在线拉取新版覆盖更新或卸载还原（也可手动删除 `Data\` 中的 `CoronaMT.dll`、`winmm.dll`、`CoronaMT.ini`）。
 
-> 注意：已实测完整兼容战网 3 (`RA3BattleNet 2.0.1.0` / `NativeDll.dll 2.0.0.4`) 与日冕 Mod (`EnhancerCorona.dll` / `RA3LuaBridge.dll` / `Lyi.dll`)。如遇其它带严格外部 DLL 白名单反作弊的第三方平台拦截 `Data\winmm.dll`，删除 `winmm.dll` 即可恢复原版。
+> 注意：已本机实测通过战网 3 (`RA3BattleNet 2.0.1.0` / `NativeDll.dll 2.0.0.4`) 与日冕 Mod (`EnhancerCorona.dll` / `RA3LuaBridge.dll` / `Lyi.dll`) 启动进入 3D 对局。如遇其它带严格外部 DLL 白名单反作弊的第三方平台拦截 `Data\winmm.dll`，删除 `winmm.dll` 即可恢复原版。
 
 ---
 

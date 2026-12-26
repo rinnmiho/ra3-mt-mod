@@ -1,24 +1,25 @@
 # CoronaMT — 红警 3（1.12）/ 日冕 Mod 无损渲染与多线程优化补丁
 
-> **零侵入 · 100% 原版无损画质 · 默认单边联机安全（0 Desync） · 完整兼容战网 3 (`RA3BattleNet`)**  
-> 不修改 `ra3_1.12.game`、不修改任何 `.big` / `.skudef` 文件、与日冕 `EnhancerCorona.dll` / `RA3LuaBridge.dll` / `Lyi.dll` / 战网 3 `NativeDll.dll` / `DXVK` 完全零冲突，删除即 100% 还原。
+> **零侵入 · 原版无损画质 · 默认联机安全档 · 已适配战网 3 (`RA3BattleNet`)**  
+> 不修改 `ra3_1.12.game`、不修改任何 `.big` / `.skudef` 文件，避免与日冕 `EnhancerCorona.dll` / `RA3LuaBridge.dll` / `Lyi.dll` / 战网 3 `NativeDll.dll` / `DXVK` 已知地址冲突，删除即还原。
 
 ---
 
 ## 更新日志
 
-### v1.0.2
-- **联机锁步确定性全面加固（消除单边联机开局不同步隐患）**：
-  - **TLS 内存池弹出块首指针清零**（`core/alloc/tls_slab_allocator.cpp`）：所有分配路径在返回前将内部空闲链表指针 `node->next` 置 0，使新分配 OS 页块保持全 0（与原版 `EA::GeneralAllocator` 行为一致），彻底避免残留 ASLR 堆地址进入未初始化逻辑结构体并影响第 45 帧 CRC。
-  - **全 Unicode 路径配置读取与安全默认值**（`host_ra3/loader/config.hpp` / `config.cpp`）：改用 `GetPrivateProfileIntW` / `GetPrivateProfileStringW` / `_wfopen`，彻底兼容任意中文/日文/非 ANSI 安装路径；同时将 C++ 回退默认值改为 `enable_mt_collision=false`、`multiplayer_safe=true`，即使漏拷 `CoronaMT.ini` 也默认处于联机安全档。
-  - **联机对局碰撞网自动保护**（`host_ra3/hooks/subsystem_hooks.cpp`）：当 `multiplayer_safe=1` 且检测到进入在线/局域网联机对局（`TheGameLogic + 0x148 == 1`）时，自动强制回退引擎原生碰撞网，防止误改配置导致碰撞顺序差异。
-- **真实双端（一端无 Mod vs 另一端加载 Mod）局域网实机联机验证**：
-  - 覆盖原版 1.12、无 `CoronaMT.ini`、日冕 3.259、4 人图（2 人 + 2 AI 建造/采矿/交火）共 6 场真实双客户端对局，**139 / 139 轮锁步 CRC（含 `mode=1` 周期校验与 `mode=2` 全量校验）100% 比特一致，0 不同步**。
+### v1.0.2（联机确定性加固 · 公测中）
+- **针对联机同步的 3 项防御性加固**（降低不同环境下的开局/中后期不同步风险，当前仍在多配置公测中）：
+  - **TLS 内存池弹出块首指针清零**（`core/alloc/tls_slab_allocator.cpp`）：所有分配路径在返回块前将内部空闲链表指针 `node->next` 置 0，使新分配 OS 页块保持全 0（更贴近原版 `EA::GeneralAllocator` 行为），降低残留 ASLR 地址进入未初始化结构体并影响联机 CRC 的风险。
+  - **宽字符 Unicode 路径读取与安全默认值**（`host_ra3/loader/config.hpp` / `config.cpp`）：改用 `GetPrivateProfileIntW` / `GetPrivateProfileStringW` / `_wfopen` 以适配中文/非 ANSI 安装路径；同时将 C++ 回退默认值改为 `enable_mt_collision=false`、`multiplayer_safe=true`，即使漏拷 `CoronaMT.ini` 也默认处于联机安全档。
+  - **联机对局碰撞网自动回退**（`host_ra3/hooks/subsystem_hooks.cpp`）：当 `multiplayer_safe=1` 且检测到进入在线/局域网联机对局（`TheGameLogic + 0x148 == 1`）时，自动回退引擎原生碰撞网，避免误改配置导致碰撞顺序差异。
+- **本地双端（一端无 Mod vs 另一端加载 Mod）局域网实测记录**：
+  - 在本机环境下测试原版 1.12、无 `CoronaMT.ini`、日冕 3.259、4 人图（2 人 + 2 AI）共 6 场局域网双客户端对局，**139 / 139 轮锁步 CRC（含 `mode=1` 与 `mode=2`）一致，暂未复现不同步**。
+  - 由于不同硬件配置、显卡驱动、原生 D3D9/DXVK 及战网实战地图组合复杂，如实际联机仍遇闪退或不同步，欢迎附 `Data\CoronaMT.log` 在 Issues 反馈。
 
 ### v1.0.1
-- **修复战网 3（`RA3BattleNet`）启动黑屏弹出 `0xC0000409`（堆栈缓冲区溢出 / 系统错误）无法登录联机的问题**：
-  - 原因：战网 3 的 `NativeDll.dll`（V4 补丁模块）在初始化阶段会对 `ra3_1.12.game` 的 `0x00416830`（`kLiteFree`）入口 5 字节做严格字节校验，校验不通过时触发 `FailFast`（`__fastfail`，Windows 报告为 `0xC0000409`）。
-  - 修复：移除对 `0x00416830` 的入口 Hook（所有 TLS 内存池释放继续由底层 `0x00A6DDE0` / `0x00A6D2A0` 100% 接管），并在默认发布配置下跳过不必要的 `0x006027D0` / `0x00616130` / `0x004F81F0` 管线 Hook，与 `NativeDll.dll`、`EnhancerCorona.dll`、`RA3LuaBridge.dll`、`Lyi.dll` 零冲突。
+- **修复已知战网 3（`RA3BattleNet`）启动黑屏弹出 `0xC0000409`（堆栈缓冲区溢出 / 系统错误）问题**：
+  - 原因：战网 3 的 `NativeDll.dll`（V4 补丁模块）在初始化阶段会对 `ra3_1.12.game` 的 `0x00416830`（`kLiteFree`）入口 5 字节做校验，校验不通过时触发 `FailFast`（`__fastfail`，Windows 报告为 `0xC0000409`）。
+  - 修改：移除对 `0x00416830` 的入口 Hook（TLS 内存池释放改由底层 `0x00A6DDE0` / `0x00A6D2A0` 接管），并在默认发布配置下跳过不必要的 `0x006027D0` / `0x00616130` / `0x004F81F0` 管线 Hook，避免与 `NativeDll.dll`、`EnhancerCorona.dll`、`RA3LuaBridge.dll`、`Lyi.dll` 已知地址重叠。
 - **稳定性与环境兼容性加固**：
   - `winmm.dll` 代理层加入 OS Loader Lock 检测与零堆分配路径解析，避免在其他 DLL `DllMain` 期间触发重入加载；
   - 为 `CoronaMT_Initialize` / 诊断线程 / 碰撞更新补齐异常隔离屏障，防止 `noexcept` 触发 `std::terminate`；

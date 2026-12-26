@@ -170,7 +170,7 @@ int __stdcall CoronaMT_Initialize() noexcept {
 
     g_cfg = corona::host::load_host_config(g_self_module);
     AddVectoredExceptionHandler(1, &corona_veh_handler);
-    corona::host::write_host_log(g_cfg.dll_dir, "=== CoronaMT v1.0.2 (Route-C MT Core, BattleNet 3 + MP Lockstep Hardened) Starting ===");
+    corona::host::write_host_log(g_cfg.dll_dir, "=== CoronaMT v1.0.3 (Pure-Render Default, BattleNet 3 + MP-Safe) Starting ===");
 
     if (!g_cfg.enabled) {
         corona::host::write_host_log(g_cfg.dll_dir, "INFO: Disabled via CoronaMT.ini (enabled=0)");
@@ -187,16 +187,22 @@ int __stdcall CoronaMT_Initialize() noexcept {
 
     corona::telemetry::PipelineProfiler::instance().set_enabled(g_cfg.enable_profiler);
 
-    // Initialize CCD0 simulation JobSystem (256KB stacks, 1MB per-worker persistent arena)
-    g_sim_jobs = new corona::job::JobSystem();
-    const uint64_t sim_mask = g_cfg.enable_ccd_affinity ? env.topology.ccd0_mask : 0;
-    if (g_sim_jobs->init(g_cfg.sim_workers, sim_mask, 1024 * 1024)) {
-        std::ostringstream oss;
-        oss << "OK: CCD0 JobSystem online: workers=" << g_sim_jobs->worker_count()
-            << " WaitOnAddress(kernelbase)=" << (g_sim_jobs->using_wait_on_address() ? 1 : 0);
-        corona::host::write_host_log(g_cfg.dll_dir, oss.str());
+    // Only spawn CCD0 simulation worker threads when an MT simulation subsystem is explicitly enabled
+    // (pure-render default needs 0 background workers and saves ~9 MB of 32-bit virtual address space)
+    const bool need_sim_jobs = g_cfg.enable_mt_collision || g_cfg.hollow_swarm_count > 0 || g_cfg.benchmark_bullfrog_count > 0;
+    if (need_sim_jobs) {
+        g_sim_jobs = new corona::job::JobSystem();
+        const uint64_t sim_mask = (g_cfg.enable_ccd_affinity && env.topology.l3_groups > 1) ? env.topology.ccd0_mask : 0;
+        if (g_sim_jobs->init(g_cfg.sim_workers, sim_mask, 1024 * 1024)) {
+            std::ostringstream oss;
+            oss << "OK: CCD0 JobSystem online: workers=" << g_sim_jobs->worker_count()
+                << " WaitOnAddress(kernelbase)=" << (g_sim_jobs->using_wait_on_address() ? 1 : 0);
+            corona::host::write_host_log(g_cfg.dll_dir, oss.str());
+        } else {
+            corona::host::write_host_log(g_cfg.dll_dir, "WARN: JobSystem init failed; running single-thread fallback");
+        }
     } else {
-        corona::host::write_host_log(g_cfg.dll_dir, "WARN: JobSystem init failed; running single-thread fallback");
+        corona::host::write_host_log(g_cfg.dll_dir, "INFO: Pure-render mode active; skipping idle simulation worker threads");
     }
 
     // Install hooks in dependency order (LIFO teardown reverses this):

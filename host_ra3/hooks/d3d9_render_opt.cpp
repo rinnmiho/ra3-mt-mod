@@ -491,8 +491,21 @@ void attach_d3d9_vtable(IDirect3DDevice9* dev) noexcept {
     VirtualProtect(&vtbl[kIdxReset], sizeof(void*) * (kIdxSetPSC - kIdxReset + 1u), old_p, &old_p);
     g_vtbl = vtbl;
     g_vtbl_patched = true;
+
+    // Proactively hook IDirect3DStateBlock9::Apply even for StateBlocks created before frame 1
+    // (critical on native Windows D3D9 where pre-created StateBlocks modify device states outside dt_CreateSB)
+    if (g_cache_enabled && !g_sb_patched && g_oCreateSB) {
+        IDirect3DStateBlock9* probe_sb = nullptr;
+        if (SUCCEEDED(g_oCreateSB(dev, D3DSBT_PIXELSTATE, &probe_sb)) && probe_sb) {
+            hook_stateblock_apply(probe_sb);
+            probe_sb->Release();
+        }
+    }
+
     write_host_log(g_dll_dir, g_cache_enabled
-        ? "OK: D3D9 Render Optimizer attached (State+Constant Dedup Cache active, 100% lossless & MP-safe)"
+        ? (g_sb_patched
+            ? "OK: D3D9 Render Optimizer attached (State+Constant Dedup Cache active, StateBlock::Apply hooked)"
+            : "OK: D3D9 Render Optimizer attached (State+Constant Dedup Cache active, lazy StateBlock hook)")
         : "OK: D3D9 Render Telemetry attached (State Cache disabled via config)");
 }
 

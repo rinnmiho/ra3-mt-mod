@@ -42,10 +42,31 @@ InlineHook g_hook_ea_usable_size{};
 base::ShutdownGate g_gate_alloc{};
 base::ShutdownGate g_gate_free{};
 
+// RA3 1.12 global EA allocator accounting counters (updated by 0x00416720/A0/830/C70/D00)
+constexpr uintptr_t kAddrHeapFreeBudget = 0x00CD75A4u;
+constexpr uintptr_t kAddrHeapUsedBytes  = 0x00CD75A8u;
+
+inline void account_tls_alloc(void* ptr) noexcept {
+    const LONG bsz = static_cast<LONG>(alloc::TlsSlabAllocator::instance().try_usable_size(ptr));
+    if (bsz > 0) {
+        InterlockedExchangeAdd(reinterpret_cast<volatile LONG*>(kAddrHeapFreeBudget), -bsz);
+        InterlockedExchangeAdd(reinterpret_cast<volatile LONG*>(kAddrHeapUsedBytes), bsz);
+    }
+}
+
+inline void account_tls_free(void* ptr) noexcept {
+    const LONG bsz = static_cast<LONG>(alloc::TlsSlabAllocator::instance().try_usable_size(ptr));
+    if (bsz > 0) {
+        InterlockedExchangeAdd(reinterpret_cast<volatile LONG*>(kAddrHeapFreeBudget), bsz);
+        InterlockedExchangeAdd(reinterpret_cast<volatile LONG*>(kAddrHeapUsedBytes), -bsz);
+    }
+}
+
 void* __cdecl detour_lite_alloc(size_t size) {
     base::ShutdownGate::FlightGuard fg(g_gate_alloc);
     if (fg) {
         if (void* p = alloc::TlsSlabAllocator::instance().alloc(size)) {
+            account_tls_alloc(p);
             return p;
         }
     }
@@ -57,6 +78,7 @@ void* __cdecl detour_lite_alloc_aligned(size_t size, size_t alignment, size_t of
     base::ShutdownGate::FlightGuard fg(g_gate_alloc);
     if (fg && offset == 0) {
         if (void* p = alloc::TlsSlabAllocator::instance().alloc_aligned(size, alignment)) {
+            account_tls_alloc(p);
             return p;
         }
     } else if (fg && offset != 0) {
@@ -75,13 +97,14 @@ size_t __cdecl detour_lite_msize(void* ptr) {
 
 int __cdecl detour_lite_free_cs(void* arg0, void* ptr, size_t size, LPCRITICAL_SECTION cs) {
     if (ptr && alloc::TlsSlabAllocator::instance().owns(ptr)) {
-        // Preserve exact FUN_00416c70 accounting: sub dword ptr [esi+54Ch], ebx under cs
+        // Preserve exact FUN_00416c70 accounting: sub dword ptr [esi+54Ch], ebx under cs + global counters
         if (cs) {
             EnterCriticalSection(cs);
             auto* counter = reinterpret_cast<int32_t*>(reinterpret_cast<uint8_t*>(cs) + 0x54C);
             *counter -= static_cast<int32_t>(size);
             LeaveCriticalSection(cs);
         }
+        account_tls_free(ptr);
         alloc::TlsSlabAllocator::instance().try_free(ptr);
         return static_cast<int>(size);
     }
@@ -114,7 +137,10 @@ size_t __fastcall detour_ea_gen_usable_size(void* ecx_this, void* edx_unused, vo
 } // namespace
 
 bool install_alloc_hooks(const HostConfig& cfg) noexcept {
-    if (!cfg.enable_tls_allocator) return true;
+    if (!cfg.enable_tls_allocator) {
+        write_host_log(cfg.dll_dir, "INFO: TLS Slab Allocator disabled (pure-render MP-safe default; native EA allocator untouched)");
+        return true;
+    }
 
     const uint32_t max_superblocks = (cfg.slab_max_mb * 1024u) / 64u;
     if (!alloc::TlsSlabAllocator::instance().init(max_superblocks)) {

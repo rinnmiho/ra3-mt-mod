@@ -1,29 +1,31 @@
 ============================================================
-  CoronaMT v1.0.1 - 红警 3 (1.12) / 日冕 Mod 无损渲染与多线程优化补丁
+  CoronaMT v1.0.3 - 红警 3 (1.12) / 日冕 Mod 无损渲染优化补丁
 ============================================================
 
-【核心优化（100% 原版无损画质 · 默认单边联机安全）】
+【v1.0.3 默认核心优化（纯 T_RENDER 渲染层 · 不碰逻辑/内存/命令）】
 1. AVX2 二维空间哈希动态点光源网格 (enable_light_grid_opt=1)
-   - 修复原版红警 3 渲染线程 T_RENDER 的 O(L^2) 点光源合并与 O(M*L) 暴力光照扫描瓶颈
-   - 实测 100 艘日冕龙船全同屏：6.2 FPS -> 26.6 FPS (4.3x 提升，渲染耗时 136ms -> 20ms)
-   - 实测 200 艘日冕龙船全同屏：2.0 FPS -> 13.8 FPS (6.9x 提升，渲染耗时 381ms -> 37ms)
+   - 重构原版红警 3 渲染线程 T_RENDER 的 O(L^2) 点光源合并与 O(M*L) 暴力光照扫描瓶颈
+   - 本机实测 100 艘日冕真龙船全同屏：6.2 FPS -> 26.6 FPS (渲染耗时 136ms -> 20ms)
+   - 本机实测 200 艘日冕真龙船全同屏：2.0 FPS -> 13.8 FPS (渲染耗时 381ms -> 37ms)
 2. D3D9 帧内状态与着色器常量去重缓存 (enable_d3d9_state_cache=1)
    - 消除约 65%~70% 冗余 D3D9/DXVK 状态提交
-3. 屏外模型动画降频 (enable_offscreen_drawable_cull=1)
-   - 屏幕外表现层 Drawable 降频，完全不影响逻辑与联机同步
-4. 无锁 TLS 内存池 (enable_tls_allocator=1)
-   - 替换原版全局 CRITICAL_SECTION 堆锁，消除多线程内存竞争
-5. Ryzen X3D / 多核 CCD0 绑核亲和性 (enable_ccd_affinity=1)
+   - v1.0.3 主动挂钩 IDirect3DStateBlock9::Apply，加固原生 Windows D3D9（无 DXVK）兼容性
+3. 双 CCD 处理器自动绑核 (enable_ccd_affinity=1)
+   - 仅在双 CCD 处理器（如 Ryzen 9 X3D, l3_groups > 1）上绑定 CCD0，单 L3 处理器不干预
 
-【安装方法（单文件 EXE 一键安装，零侵入，随时可删）】
+【v1.0.3 针对玩家反馈的重点修复（不同步 & 操作不生效）】
+- 默认关闭 enable_tls_allocator（此前接管全局堆导致 0x00CD75A8 计数器下溢，且在 8 人自定义脚本图下存在复用块与指针顺序分叉风险；现已默认保持原版 EA 内存分配器不动，并同步修复了该模块底层计数与清零逻辑）。
+- 默认关闭 enable_offscreen_drawable_cull 与 enable_subsystem_hooks（此前按本地视锥体跳过 7/8 帧 Drawable::update 易引发切屏点选/下令落空及多端视角不对称风险；现已默认保持原版 PartitionMgr/Drawable/Collision 不动）。
+- 纯渲染默认模式下不再创建 7 个闲置 Worker 线程，节省约 9 MB 32 位虚拟地址空间。
+
+【安装方法（单文件 EXE 一键安装 · 支持 GitHub 在线拉取最新版）】
 方法一（推荐：一键 EXE 安装器）：
-  1. 双击运行「CoronaMT_一键安装器.exe」（单文件独立程序，内置全部所需文件，无需额外依赖）；
+  1. 双击运行「CoronaMT_v1.0.3_Installer.exe」（支持在线拉取 GitHub 最新版，同时内置离线版兜底）；
   2. 在弹出的文件夹选择框中选择你的《红色警戒 3》游戏目录
      （根目录如 B:\Red Alert 3 或其 Data 子目录均可）；
-  3. 安装器会自动检测是否存在 ra3_1.12.game：
-     - 检测通过：自动写入 CoronaMT.dll、winmm.dll、CoronaMT.ini 完成安装；
-     - 选错目录：弹窗提示“未检测到红警 3 目录”且不会改动任何文件；
-     - 已安装过：再次运行可一键选择【覆盖更新】或【彻底卸载还原】。
+  3. 安装器会自动检测是否存在 ra3_1.12.game，并查询 GitHub 最新 Release：
+     - 可一键从 GitHub 在线拉取最新版本并安装，断网或连接失败时自动回退使用内置离线版；
+     - 已安装旧版：再次运行选【是 (Y)】即可在线拉取覆盖升级，选【否 (N)】卸载还原。
 
 方法二（手动安装）：
   将以下 3 个文件复制到《红色警戒 3》Data 目录（与 ra3_1.12.game 同级）：
@@ -31,18 +33,9 @@
   - winmm.dll
   - CoronaMT.ini
 
-安装完成后，和平时一样用日冕启动器、战网 3 (RA3BattleNet) 或原版启动器启动游戏即可自动加载优化。
-卸载方法：再次双击运行「CoronaMT_一键安装器.exe」并选择红警 3 目录点【否 (N)】彻底卸载（或手动删除上述 3 个文件）即可 100% 还原。
+卸载方法：再次双击运行安装器点【否 (N)】卸载，或手动删除上述 3 个文件即可恢复原版。
 
-【联机与录像说明】
-- 已完整兼容战网 3 (RA3BattleNet 2.0.1.0 / NativeDll.dll 2.0.0.4) 与日冕 Mod
-  (EnhancerCorona.dll / RA3LuaBridge.dll / Lyi.dll)，修复 v1.0.0 在战网 3 启动时因
-  0x00416830 校验触发 0xC0000409 崩溃的问题。
-- 默认配置 (multiplayer_safe=1, enable_mt_collision=0)：
-  仅开启纯客户端渲染/内存/亲和性优化，已通过 900 帧实机 GameLogic::getCRC() 逐帧校验
-  (60/60 检查点 100% 比特级一致，0 不同步)。
-  支持单边安装（对手不装也不掉同步）、支持正常录像回放。
-- 若仅打单人遭遇战，或局域网/开黑全员均安装同一版本，可在 CoronaMT.ini 中将
-  enable_mt_collision=1 开启 8 线程 AVX2 碰撞加速（同样已通过 900 帧 60/60 CRC 一致校验）。
-- 提示：如遇其它带严格外部 DLL 白名单反作弊的第三方平台拦截 Data\winmm.dll，
-  删除 winmm.dll 即可恢复。
+【问题反馈】
+当前仍处于多环境公测阶段，如在实际联机或单机中遇到闪退、不同步或画面异常，
+请附上 Red Alert 3\Data\CoronaMT.log 反馈：
+https://github.com/rinnmiho/ra3-mt-mod/issues

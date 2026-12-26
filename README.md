@@ -7,7 +7,20 @@
 
 ## 更新日志
 
-### v1.0.2（联机确定性加固 · 公测中）
+### v1.0.3（纯渲染安全默认档 · 响应联机不同步与指令失效反馈）
+- **根据公测玩家在 8 人日冕自定义脚本图（如《血战太平洋》）中的开局不同步及偶发操作不生效反馈，默认配置收缩为“纯渲染线程（`T_RENDER`）安全档”**：
+  1. **默认关闭全局 TLS 内存池 Hook（`enable_tls_allocator=0`）**：
+     - 原因定位：原版 `0x00416720`（分配）会更新全局堆计数 `0x00CD75A4`/`0x00CD75A8`，而未 Hook 的 `0x00416830`（释放）在接管后会持续扣减导致 `0x00CD75A8` 下溢；同时复用块残留字节与独立 64KB 池指针顺序在复杂自定义脚本图下易引入联机 CRC 分叉，且在单线程主循环对局中几乎不带来帧率增益。
+     - 除默认关闭外，也同步修复了 `alloc_hook.cpp` 的 `0x00CD75A4`/`0x00CD75A8` 计数平衡及 `TlsSlabAllocator` 复用块全清零，供单机手动开启测试。
+  2. **默认关闭屏外 `Drawable::update` 降频与子系统 Hook（`enable_offscreen_drawable_cull=0` / `enable_subsystem_hooks=0`）**：
+     - 原因定位：`0x0053A730` 内部负责更新表现世界矩阵、刷新模型状态并与逻辑对象交互；按本地相机视锥体跳过 7/8 帧更新会导致多端视角不对称（大图开局不同步风险）及切屏后点选/下令落空，且团战卡顿时单位均在屏内，该项对同屏团战帧率几乎无增益。
+  3. **仅默认保留真正带来 4×–7× 帧率提升的两大纯渲染模块（共 4 个纯渲染线程 Hook）**：
+     - `AVX2 PointLightGrid`（`0x009AFB80` / `0x009B1CF0` / `0x009B1EB0`）
+     - `D3D9 State & Shader-Constant Dedup Cache`（`0x009CCF40` + `IDirect3DDevice9` 虚表），并在首次挂载时主动探测挂载 `IDirect3DStateBlock9::Apply` 以加固原生 Windows D3D9（无 DXVK）环境兼容性。
+  4. **减少无意义线程与绑核干预**：纯渲染默认模式下不再启动 7 个闲置 Worker 线程（节省约 9 MB 32 位虚拟内存），且仅在双 CCD 处理器（`l3_groups > 1`）上绑定 CCD0，单 L3 处理器（如常见 Intel 处理器）不再干预线程亲和性。
+- **安装器在线更新**：已安装 `v1.0.2` 新版安装器的玩家直接双击即可从 GitHub 在线拉取更新到 `v1.0.3`；本版本仍处于多环境公测阶段，如遇异常欢迎附 `Data\CoronaMT.log` 反馈。
+
+### v1.0.2（联机确定性加固）
 - **针对联机同步的 3 项防御性加固**（降低不同环境下的开局/中后期不同步风险，当前仍在多配置公测中）：
   - **TLS 内存池弹出块首指针清零**（`core/alloc/tls_slab_allocator.cpp`）：所有分配路径在返回块前将内部空闲链表指针 `node->next` 置 0，使新分配 OS 页块保持全 0（更贴近原版 `EA::GeneralAllocator` 行为），降低残留 ASLR 地址进入未初始化结构体并影响联机 CRC 的风险。
   - **宽字符 Unicode 路径读取与安全默认值**（`host_ra3/loader/config.hpp` / `config.cpp`）：改用 `GetPrivateProfileIntW` / `GetPrivateProfileStringW` / `_wfopen` 以适配中文/非 ANSI 安装路径；同时将 C++ 回退默认值改为 `enable_mt_collision=false`、`multiplayer_safe=true`，即使漏拷 `CoronaMT.ini` 也默认处于联机安全档。
@@ -58,19 +71,19 @@
 | 纯原版 vs `CoronaMT` 默认联机安全档（5 项优化） | **60 / 60 (100%)** | `0x0036822E` | **0 Desync（支持单边安装联机）** |
 | 纯原版 vs `CoronaMT` 全开（含 8 线程 AVX2 碰撞） | **60 / 60 (100%)** | `0x0036822E` | **0 Desync** |
 
-- **默认配置**（`multiplayer_safe=1`，`enable_mt_collision=0`）：仅启用 5 项纯客户端无损优化（光源网格、D3D9 去重、屏外动画降频、TLS 内存池、CCD0 绑核），**本地双端与单机实测未见不同步，录像回放正常**。
-- 单人遭遇战或局域网全员安装同版开黑时，可在 `CoronaMT.ini` 中将 `enable_mt_collision=1` 额外启用 8 线程 AVX2 碰撞（联机保护开启时进联机对局会自动回退原生碰撞）。
+- **默认配置（`v1.0.3` 纯渲染安全档）**：仅启用 2 项纯 `T_RENDER` 渲染优化（AVX2 动态点光源网格 + D3D9 状态/常量去重缓存，外加双 CCD 处理器自动绑核），**不挂钩内存分配器、逻辑更新、单位表现更新、命令队列与网络模块**。
+- 单人遭遇战或需要实验性多线程碰撞时，可在 `CoronaMT.ini` 中手动开启 `enable_subsystem_hooks=1` 与 `enable_mt_collision=1`（`multiplayer_safe=1` 时进入联机对局会自动回退原生碰撞）。
 
 ---
 
 ## 三、快速安装（单文件 EXE 一键安装器 · 支持 GitHub 在线拉取最新版）
 
-1. 前往本仓库 **Releases** 页面下载单文件 **`CoronaMT_v1.0.2_Installer.exe`**（也可下载手动解压包 `CoronaMT_v1.0.2_Release.zip`）。
-2. 双击运行 **`CoronaMT_v1.0.2_Installer.exe`**，在弹出的系统文件夹选择框中选中你的《红色警戒 3》游戏目录（根目录或 `Data` 子目录均可）。
+1. 前往本仓库 **Releases** 页面下载单文件 **`CoronaMT_v1.0.3_Installer.exe`**（也可下载手动解压包 `CoronaMT_v1.0.3_Release.zip`）。
+2. 双击运行 **`CoronaMT_v1.0.3_Installer.exe`**，在弹出的系统文件夹选择框中选中你的《红色警戒 3》游戏目录（根目录或 `Data` 子目录均可）。
    - 安装器会自动校验 `ra3_1.12.game`；若所选文件夹不是红警 3 目录，会弹窗提示“未检测到红警 3 目录”且不写入任何文件。
    - **内置 GitHub 在线拉取**：运行后会自动通过原生 `WinHTTP`（自动识别系统代理，支持 GitHub API 与 Releases 页面重定向双兜底）查询本仓库最新版本，可一键在线拉取最新 `Release.zip` 安装；若当前网络未连上 GitHub，则自动回退使用安装器内置离线版完成安装。
 3. 提示安装成功后，和平时一样使用日冕启动器、战网 3 (`RA3BattleNet`) 或原版启动器启动游戏即可自动加载。
-4. **一键更新 / 卸载**：再次双击 **`CoronaMT_v1.0.2_Installer.exe`** 并选择同一红警 3 目录，即可一键在线拉取新版覆盖更新或卸载还原（也可手动删除 `Data\` 中的 `CoronaMT.dll`、`winmm.dll`、`CoronaMT.ini`）。
+4. **一键更新 / 卸载**：再次双击 **`CoronaMT_v1.0.3_Installer.exe`** 并选择同一红警 3 目录，即可一键在线拉取新版覆盖更新或卸载还原（也可手动删除 `Data\` 中的 `CoronaMT.dll`、`winmm.dll`、`CoronaMT.ini`）。
 
 > 注意：已本机实测通过战网 3 (`RA3BattleNet 2.0.1.0` / `NativeDll.dll 2.0.0.4`) 与日冕 Mod (`EnhancerCorona.dll` / `RA3LuaBridge.dll` / `Lyi.dll`) 启动进入 3D 对局。如遇其它带严格外部 DLL 白名单反作弊的第三方平台拦截 `Data\winmm.dll`，删除 `winmm.dll` 即可恢复原版。
 

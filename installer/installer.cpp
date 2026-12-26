@@ -33,11 +33,11 @@ constexpr UINT kResCoronaMtDll = 101u;
 constexpr UINT kResWinmmDll    = 102u;
 constexpr UINT kResCoronaMtIni = 103u;
 
-constexpr const wchar_t* kBuiltinVersion = L"v1.0.2";
+constexpr const wchar_t* kBuiltinVersion = L"v1.0.3";
 constexpr const wchar_t* kRepoOwner      = L"rinnmiho";
 constexpr const wchar_t* kRepoName       = L"ra3-mt-mod";
 constexpr const wchar_t* kReleasesUrl    = L"https://github.com/rinnmiho/ra3-mt-mod/releases";
-constexpr const wchar_t* kUserAgent      = L"CoronaMT-Installer/1.0.2";
+constexpr const wchar_t* kUserAgent      = L"CoronaMT-Installer/1.0.3";
 
 bool g_silent_test = false;
 

@@ -7,14 +7,14 @@ namespace corona::host {
 
 struct HostConfig {
     bool enabled = true;
-    bool enable_tls_allocator = true;
-    bool enable_ccd_affinity = true;
-    bool enable_pipeline_hooks = true;
-    bool enable_subsystem_hooks = true;
+    bool enable_tls_allocator = false;     // Pure-render safe default: keep native EA::GeneralAllocator in MP (opt-in for SP/sandbox)
+    bool enable_ccd_affinity = true;       // Only pins T_MAIN on multi-CCD CPUs (l3_groups > 1)
+    bool enable_pipeline_hooks = false;
+    bool enable_subsystem_hooks = false;   // Pure-render safe default: zero PartitionMgr/Drawable/Collision hooks unless opted-in
     bool enable_mt_collision = false;      // Safe MP default: native CollisionGrid unless explicitly opted-in for SP/LAN
-    bool enable_offscreen_drawable_cull = true; // Throttle off-screen Drawable::updateDrawable (0x0053A730) 1-in-8 in normal play
-    bool enable_d3d9_state_cache = true;   // Frame-scoped D3D9 state & shader-constant dedup cache (100% lossless & MP-safe)
-    bool enable_light_grid_opt = true;     // AVX2 2D Spatial Hash Grid for T_RENDER point-light add/query (100% lossless & MP-safe)
+    bool enable_offscreen_drawable_cull = false; // Disabled by default: avoids camera-asymmetric Drawable skipping & click lag
+    bool enable_d3d9_state_cache = true;   // Frame-scoped D3D9 state & shader-constant dedup cache (pure T_RENDER, lossless)
+    bool enable_light_grid_opt = true;     // AVX2 2D Spatial Hash Grid for T_RENDER point-light add/query (pure T_RENDER, lossless)
     bool multiplayer_safe = true;          // Safe MP default: strict lockstep determinism & native collision in online/LAN MP
     bool enable_profiler = false;          // Default OFF in production (zero QPC overhead)
     bool enable_va_watchdog = true;

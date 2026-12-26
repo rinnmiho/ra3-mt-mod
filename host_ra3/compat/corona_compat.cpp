@@ -42,7 +42,11 @@ RuntimeEnvInfo probe_runtime_environment(const HostConfig& cfg) noexcept {
 
 void apply_main_thread_ccd0_affinity(const job::CcdTopology& topo, const HostConfig& cfg) noexcept {
     if (!cfg.enable_ccd_affinity || topo.ccd0_mask == 0) return;
-    // Pin main thread to CCD0 (3D V-Cache domain on Ryzen X3D) to avoid cross-CCD bouncing
+    if (topo.l3_groups <= 1) {
+        write_host_log(cfg.dll_dir, "INFO: Single L3 cache domain detected; skipping thread affinity pinning");
+        return;
+    }
+    // Pin main thread to CCD0 (3D V-Cache domain on dual-CCD Ryzen X3D) to avoid cross-CCD bouncing
     const DWORD_PTR prev = SetThreadAffinityMask(GetCurrentThread(), static_cast<DWORD_PTR>(topo.ccd0_mask));
     if (prev != 0) {
         write_host_log(cfg.dll_dir, "OK: Pinned T_MAIN to CCD0 L3/V-Cache affinity domain");

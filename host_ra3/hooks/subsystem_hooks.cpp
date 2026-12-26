@@ -430,7 +430,10 @@ bool install_subsystem_hooks(const HostConfig& cfg, job::JobSystem* jobs) noexce
     g_qpc_freq = (freq.QuadPart > 0) ? static_cast<uint64_t>(freq.QuadPart) : 1ULL;
     g_qpc_to_ms = (freq.QuadPart > 0) ? (1000.0 / static_cast<double>(freq.QuadPart)) : 0.0;
 
-    if (!cfg.enable_subsystem_hooks) return true;
+    if (!cfg.enable_subsystem_hooks) {
+        write_host_log(cfg.dll_dir, "INFO: Subsystem hooks disabled (pure-render MP-safe default; PartitionMgr/Drawable/Collision native)");
+        return true;
+    }
 
     if (cfg.enable_mt_collision && !cpu_avx2) {
         write_host_log(cfg.dll_dir, "INFO: CPU lacks AVX2; disabling MT-AVX2 CollisionGrid (safe fallback)");

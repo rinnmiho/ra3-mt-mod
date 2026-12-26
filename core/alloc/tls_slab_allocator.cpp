@@ -1,5 +1,6 @@
 #include "core/alloc/tls_slab_allocator.hpp"
 #include "core/base/capacity_ledger.hpp"
+#include <cstring>
 #include <windows.h>
 
 namespace corona::alloc {
@@ -144,12 +145,11 @@ void* TlsSlabAllocator::alloc(size_t size) noexcept {
     if (!tc) return nullptr;
 
     // Fast path: pure thread-local pop (ZERO locks, ZERO atomics!)
-    // Clear intrusive freelist pointer in bytes [0..sizeof(void*)-1] so fresh OS-zeroed
-    // superblock slots never leak ASLR heap pointers into uninitialized caller fields (lockstep CRC safe).
+    // Zero full reused block so opt-in TLS allocator never leaks stale bytes or ASLR pointers into caller structs.
     FreeNode* node = tc->bins[cls];
     if (node) {
         tc->bins[cls] = node->next;
-        node->next = nullptr;
+        std::memset(node, 0, kClassSizes[cls]);
         ++tc->local_allocs;
         return node;
     }
@@ -159,7 +159,7 @@ void* TlsSlabAllocator::alloc(size_t size) noexcept {
         FreeNode* remote = sb->remote_free_head.exchange(nullptr, std::memory_order_acquire);
         if (remote) {
             tc->bins[cls] = remote->next;
-            remote->next = nullptr;
+            std::memset(remote, 0, kClassSizes[cls]);
             ++tc->local_allocs;
             return remote;
         }

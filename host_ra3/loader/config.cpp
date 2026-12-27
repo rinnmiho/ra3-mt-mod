@@ -54,7 +54,16 @@ HostConfig load_host_config(void* hmodule) noexcept {
         cfg.enable_mt_collision = read_ini_bool_w(p, L"enable_mt_collision", cfg.enable_mt_collision);
         cfg.enable_offscreen_drawable_cull = read_ini_bool_w(p, L"enable_offscreen_drawable_cull", cfg.enable_offscreen_drawable_cull);
         cfg.enable_d3d9_state_cache = read_ini_bool_w(p, L"enable_d3d9_state_cache", cfg.enable_d3d9_state_cache);
+        cfg.enable_input_opt = read_ini_bool_w(p, L"enable_input_opt", cfg.enable_input_opt);
         cfg.enable_light_grid_opt = read_ini_bool_w(p, L"enable_light_grid_opt", cfg.enable_light_grid_opt);
+        cfg.enable_particle_batch_opt = read_ini_bool_w(p, L"enable_particle_batch_opt", cfg.enable_particle_batch_opt);
+        cfg.enable_particle_list_opt = read_ini_bool_w(p, L"enable_particle_list_opt", cfg.enable_particle_list_opt);
+        cfg.particle_max_per_template = std::clamp(read_ini_u32_w(p, L"particle_max_per_template", cfg.particle_max_per_template), 0u, 1024u);
+        cfg.particle_flood_cap = std::clamp(read_ini_u32_w(p, L"particle_flood_cap", cfg.particle_flood_cap), 0u, 512u);
+        cfg.particle_flood_threshold = std::clamp(read_ini_u32_w(p, L"particle_flood_threshold", cfg.particle_flood_threshold), 100u, 20000u);
+        cfg.gpu_particle_vb_cap = std::clamp(read_ini_u32_w(p, L"gpu_particle_vb_cap", cfg.gpu_particle_vb_cap), 0u, 4096u);
+        cfg.gpu_particle_min_free_va_mb = std::clamp(read_ini_u32_w(p, L"gpu_particle_min_free_va_mb", cfg.gpu_particle_min_free_va_mb), 128u, 2048u);
+        cfg.sideload_sage_unlocked = read_ini_bool_w(p, L"sideload_sage_unlocked", cfg.sideload_sage_unlocked);
         cfg.multiplayer_safe = read_ini_bool_w(p, L"multiplayer_safe", cfg.multiplayer_safe);
         cfg.enable_profiler = read_ini_bool_w(p, L"enable_profiler", cfg.enable_profiler);
         cfg.enable_va_watchdog = read_ini_bool_w(p, L"enable_va_watchdog", cfg.enable_va_watchdog);

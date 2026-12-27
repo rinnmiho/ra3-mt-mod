@@ -31,6 +31,7 @@ add_library(corona_core STATIC
     core/pathfind/parallel_astar.cpp
     core/shroud/incremental_shroud.cpp
     core/vfx_skin/simd_vfx_skin.cpp
+    core/render_frame/particle_batch_sorter.cpp
     core/render_frame/point_light_grid.cpp
     core/render_frame/render_snapshot.cpp
     core/telemetry/pipeline_profiler.cpp
@@ -60,12 +61,17 @@ if(CORONA_MT_BUILD_HOST_RA3 AND CMAKE_SIZEOF_VOID_P EQUAL 4)
         host_ra3/loader/dllmain.cpp
         host_ra3/loader/config.cpp
         host_ra3/loader/conflict_audit.cpp
+        host_ra3/loader/crash_diag.cpp
         host_ra3/hooks/inline_hook.cpp
         host_ra3/hooks/hook_manager.cpp
         host_ra3/hooks/alloc_hook.cpp
         host_ra3/hooks/bullfrog_bench.cpp
         host_ra3/hooks/d3d9_render_opt.cpp
+        host_ra3/hooks/input_opt_hooks.cpp
         host_ra3/hooks/light_opt_hooks.cpp
+        host_ra3/hooks/particle_coalesce_opt.cpp
+        host_ra3/hooks/particle_opt_hooks.cpp
+        host_ra3/hooks/scene_opt_hooks.cpp
         host_ra3/hooks/pipeline_hooks.cpp
         host_ra3/hooks/subsystem_hooks.cpp
         host_ra3/swarm/swarm_proxy_bridge.cpp
@@ -82,12 +88,17 @@ if(CORONA_MT_BUILD_HOST_RA3 AND CMAKE_SIZEOF_VOID_P EQUAL 4)
             host_ra3/loader/dllmain.cpp
             host_ra3/loader/config.cpp
             host_ra3/loader/conflict_audit.cpp
+            host_ra3/loader/crash_diag.cpp
             host_ra3/hooks/inline_hook.cpp
             host_ra3/hooks/hook_manager.cpp
             host_ra3/hooks/alloc_hook.cpp
             host_ra3/hooks/bullfrog_bench.cpp
             host_ra3/hooks/d3d9_render_opt.cpp
+            host_ra3/hooks/input_opt_hooks.cpp
             host_ra3/hooks/light_opt_hooks.cpp
+            host_ra3/hooks/particle_coalesce_opt.cpp
+            host_ra3/hooks/particle_opt_hooks.cpp
+            host_ra3/hooks/scene_opt_hooks.cpp
             host_ra3/hooks/pipeline_hooks.cpp
             host_ra3/hooks/subsystem_hooks.cpp
             host_ra3/swarm/swarm_proxy_bridge.cpp
@@ -119,6 +130,9 @@ if(CORONA_MT_BUILD_TESTS)
     add_executable(test_corona_core tests/unit/test_corona_core.cpp)
     target_link_libraries(test_corona_core PRIVATE corona_core)
 
+    add_executable(test_render_kernels tests/unit/test_render_kernels.cpp)
+    target_link_libraries(test_render_kernels PRIVATE corona_core)
+
     add_executable(test_concurrency_stress tests/stress/test_concurrency_stress.cpp)
     target_link_libraries(test_concurrency_stress PRIVATE corona_core)
 
@@ -131,6 +145,7 @@ if(CORONA_MT_BUILD_TESTS)
             host_ra3/hooks/inline_hook.cpp
             host_ra3/hooks/hook_manager.cpp
             host_ra3/loader/conflict_audit.cpp
+            host_ra3/loader/crash_diag.cpp
         )
         target_link_libraries(test_host_safety PRIVATE corona_core)
         target_include_directories(test_host_safety PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})

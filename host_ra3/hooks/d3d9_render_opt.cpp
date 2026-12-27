@@ -7,6 +7,7 @@
 #include <cstdio>
 #include <cstring>
 #include <d3d9.h>
+#include <immintrin.h>
 #include <string>
 #include <windows.h>
 
@@ -118,10 +119,10 @@ struct ShadowCache {
         UINT off = 0, stride = 0, freq = 1;
         uint8_t valid = 0;
     } stream[4]{};
-    float vsc[256 * 4]{};
-    uint8_t vsc_valid[256]{};
-    float psc[224 * 4]{};
-    uint8_t psc_valid[224]{};
+    alignas(32) float vsc[256 * 4]{};
+    uint64_t vsc_mask[4]{};
+    alignas(32) float psc[224 * 4]{};
+    uint64_t psc_mask[4]{};
 
     void invalidate_all() noexcept {
         std::memset(rs_valid, 0, sizeof(rs_valid));
@@ -129,15 +130,80 @@ struct ShadowCache {
         std::memset(ss_valid, 0, sizeof(ss_valid));
         vdecl_valid = vs_valid = ps_valid = ib_valid = 0;
         for (auto& s : stream) { s.valid = 0; s.freq = 1; }
-        std::memset(vsc_valid, 0, sizeof(vsc_valid));
-        std::memset(psc_valid, 0, sizeof(psc_valid));
+        vsc_mask[0] = vsc_mask[1] = vsc_mask[2] = vsc_mask[3] = 0u;
+        psc_mask[0] = psc_mask[1] = psc_mask[2] = psc_mask[3] = 0u;
+    }
+
+    static inline bool mask_all_set(const uint64_t m[4], UINT start, UINT count) noexcept {
+        UINT idx = start >> 6u;
+        UINT bit = start & 63u;
+        UINT rem = count;
+        while (rem > 0u) {
+            const UINT take = (64u - bit < rem) ? (64u - bit) : rem;
+            const uint64_t bits = (take == 64u) ? ~uint64_t(0u) : ((uint64_t(1u) << take) - 1u) << bit;
+            if ((m[idx] & bits) != bits) return false;
+            rem -= take;
+            ++idx;
+            bit = 0u;
+        }
+        return true;
+    }
+
+    static inline void mask_set_range(uint64_t m[4], UINT start, UINT count) noexcept {
+        UINT idx = start >> 6u;
+        UINT bit = start & 63u;
+        UINT rem = count;
+        while (rem > 0u) {
+            const UINT take = (64u - bit < rem) ? (64u - bit) : rem;
+            const uint64_t bits = (take == 64u) ? ~uint64_t(0u) : ((uint64_t(1u) << take) - 1u) << bit;
+            m[idx] |= bits;
+            rem -= take;
+            ++idx;
+            bit = 0u;
+        }
     }
 };
 
 ShadowCache g_sc{};
 
+// Plain T_RENDER-owned hot-path counters (avoids 100k+/frame x86 lock cmpxchg8b spin-loops!).
+// Flushed to atomics once per Present() for telemetry readers.
+uint64_t g_rt_st_total = 0, g_rt_st_skip = 0;
+uint64_t g_rt_cf_total = 0, g_rt_cf_skip = 0;
+
 std::atomic<uint64_t> g_st_total{0}, g_st_skip{0};
 std::atomic<uint64_t> g_cf_total{0}, g_cf_skip{0};
+
+inline bool float4_eq_simd(const float* dst, const float* src, UINT count) noexcept {
+    const auto* a = reinterpret_cast<const __m128i*>(dst);
+    const auto* b = reinterpret_cast<const __m128i*>(src);
+    UINT i = 0u;
+    for (; i + 1u < count; i += 2u) {
+        const __m256i va = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(a + i));
+        const __m256i vb = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(b + i));
+        const __m256i eq = _mm256_cmpeq_epi32(va, vb);
+        if (_mm256_movemask_epi8(eq) != -1) return false;
+    }
+    if (i < count) {
+        const __m128i va = _mm_loadu_si128(a + i);
+        const __m128i vb = _mm_loadu_si128(b + i);
+        if (_mm_movemask_epi8(_mm_cmpeq_epi32(va, vb)) != 0xFFFF) return false;
+    }
+    return true;
+}
+
+inline void float4_copy_simd(float* dst, const float* src, UINT count) noexcept {
+    auto* a = reinterpret_cast<__m128i*>(dst);
+    const auto* b = reinterpret_cast<const __m128i*>(src);
+    UINT i = 0u;
+    for (; i + 1u < count; i += 2u) {
+        _mm256_storeu_si256(reinterpret_cast<__m256i*>(a + i),
+                            _mm256_loadu_si256(reinterpret_cast<const __m256i*>(b + i)));
+    }
+    if (i < count) {
+        _mm_storeu_si128(a + i, _mm_loadu_si128(b + i));
+    }
+}
 std::atomic<uint32_t> g_last_dips{0}, g_last_batch_dips{0}, g_last_tris{0}, g_last_passes{0};
 std::atomic<float> g_last_render_ms{0.0f}, g_last_present_ms{0.0f}, g_last_frame_ms{0.0f}, g_live_fps{0.0f};
 LARGE_INTEGER g_qpc_freq{};
@@ -228,6 +294,10 @@ HRESULT WINAPI dt_Present(IDirect3DDevice9* dev, const RECT* sr, const RECT* dr,
     }
 
     g_sc.invalidate_all();
+    g_st_total.store(g_rt_st_total, std::memory_order_relaxed);
+    g_st_skip.store(g_rt_st_skip, std::memory_order_relaxed);
+    g_cf_total.store(g_rt_cf_total, std::memory_order_relaxed);
+    g_cf_skip.store(g_rt_cf_skip, std::memory_order_relaxed);
     g_t_begin.QuadPart = 0;
     g_cur_render_ticks = 0;
     g_cur_passes = 0;
@@ -282,10 +352,10 @@ HRESULT WINAPI dt_EndSB(IDirect3DDevice9* dev, IDirect3DStateBlock9** out) {
 
 HRESULT WINAPI dt_SetRS(IDirect3DDevice9* dev, D3DRENDERSTATETYPE st, DWORD val) {
     if (g_cache_enabled && !g_sc.recording_sb && static_cast<uint32_t>(st) < 256u) {
-        g_st_total.fetch_add(1, std::memory_order_relaxed);
+        ++g_rt_st_total;
         const uint32_t i = static_cast<uint32_t>(st);
         if (g_sc.rs_valid[i] && g_sc.rs_val[i] == val) {
-            g_st_skip.fetch_add(1, std::memory_order_relaxed);
+            ++g_rt_st_skip;
             return D3D_OK;
         }
         g_sc.rs_val[i] = val;
@@ -296,9 +366,9 @@ HRESULT WINAPI dt_SetRS(IDirect3DDevice9* dev, D3DRENDERSTATETYPE st, DWORD val)
 
 HRESULT WINAPI dt_SetTex(IDirect3DDevice9* dev, DWORD stage, IDirect3DBaseTexture9* tex) {
     if (g_cache_enabled && !g_sc.recording_sb && stage < 16u) {
-        g_st_total.fetch_add(1, std::memory_order_relaxed);
+        ++g_rt_st_total;
         if (g_sc.tex_valid[stage] && g_sc.tex[stage] == tex) {
-            g_st_skip.fetch_add(1, std::memory_order_relaxed);
+            ++g_rt_st_skip;
             return D3D_OK;
         }
         g_sc.tex[stage] = tex;
@@ -309,10 +379,10 @@ HRESULT WINAPI dt_SetTex(IDirect3DDevice9* dev, DWORD stage, IDirect3DBaseTextur
 
 HRESULT WINAPI dt_SetSS(IDirect3DDevice9* dev, DWORD stage, D3DSAMPLERSTATETYPE type, DWORD val) {
     if (g_cache_enabled && !g_sc.recording_sb && stage < 16u && static_cast<uint32_t>(type) < 16u) {
-        g_st_total.fetch_add(1, std::memory_order_relaxed);
+        ++g_rt_st_total;
         const uint32_t t = static_cast<uint32_t>(type);
         if (g_sc.ss_valid[stage][t] && g_sc.ss_val[stage][t] == val) {
-            g_st_skip.fetch_add(1, std::memory_order_relaxed);
+            ++g_rt_st_skip;
             return D3D_OK;
         }
         g_sc.ss_val[stage][t] = val;
@@ -323,9 +393,9 @@ HRESULT WINAPI dt_SetSS(IDirect3DDevice9* dev, DWORD stage, D3DSAMPLERSTATETYPE 
 
 HRESULT WINAPI dt_SetVDecl(IDirect3DDevice9* dev, IDirect3DVertexDeclaration9* decl) {
     if (g_cache_enabled && !g_sc.recording_sb) {
-        g_st_total.fetch_add(1, std::memory_order_relaxed);
+        ++g_rt_st_total;
         if (g_sc.vdecl_valid && g_sc.vdecl == decl) {
-            g_st_skip.fetch_add(1, std::memory_order_relaxed);
+            ++g_rt_st_skip;
             return D3D_OK;
         }
         g_sc.vdecl = decl;
@@ -336,9 +406,9 @@ HRESULT WINAPI dt_SetVDecl(IDirect3DDevice9* dev, IDirect3DVertexDeclaration9* d
 
 HRESULT WINAPI dt_SetVS(IDirect3DDevice9* dev, IDirect3DVertexShader9* vs) {
     if (g_cache_enabled && !g_sc.recording_sb) {
-        g_st_total.fetch_add(1, std::memory_order_relaxed);
+        ++g_rt_st_total;
         if (g_sc.vs_valid && g_sc.vs == vs) {
-            g_st_skip.fetch_add(1, std::memory_order_relaxed);
+            ++g_rt_st_skip;
             return D3D_OK;
         }
         g_sc.vs = vs;
@@ -349,9 +419,9 @@ HRESULT WINAPI dt_SetVS(IDirect3DDevice9* dev, IDirect3DVertexShader9* vs) {
 
 HRESULT WINAPI dt_SetPS(IDirect3DDevice9* dev, IDirect3DPixelShader9* ps) {
     if (g_cache_enabled && !g_sc.recording_sb) {
-        g_st_total.fetch_add(1, std::memory_order_relaxed);
+        ++g_rt_st_total;
         if (g_sc.ps_valid && g_sc.ps == ps) {
-            g_st_skip.fetch_add(1, std::memory_order_relaxed);
+            ++g_rt_st_skip;
             return D3D_OK;
         }
         g_sc.ps = ps;
@@ -362,9 +432,9 @@ HRESULT WINAPI dt_SetPS(IDirect3DDevice9* dev, IDirect3DPixelShader9* ps) {
 
 HRESULT WINAPI dt_SetIB(IDirect3DDevice9* dev, IDirect3DIndexBuffer9* ib) {
     if (g_cache_enabled && !g_sc.recording_sb) {
-        g_st_total.fetch_add(1, std::memory_order_relaxed);
+        ++g_rt_st_total;
         if (g_sc.ib_valid && g_sc.ib == ib) {
-            g_st_skip.fetch_add(1, std::memory_order_relaxed);
+            ++g_rt_st_skip;
             return D3D_OK;
         }
         g_sc.ib = ib;
@@ -375,10 +445,10 @@ HRESULT WINAPI dt_SetIB(IDirect3DDevice9* dev, IDirect3DIndexBuffer9* ib) {
 
 HRESULT WINAPI dt_SetStream(IDirect3DDevice9* dev, UINT idx, IDirect3DVertexBuffer9* vb, UINT off, UINT stride) {
     if (g_cache_enabled && !g_sc.recording_sb && idx < 4u) {
-        g_st_total.fetch_add(1, std::memory_order_relaxed);
+        ++g_rt_st_total;
         auto& s = g_sc.stream[idx];
         if (s.valid && s.vb == vb && s.off == off && s.stride == stride) {
-            g_st_skip.fetch_add(1, std::memory_order_relaxed);
+            ++g_rt_st_skip;
             return D3D_OK;
         }
         s.vb = vb; s.off = off; s.stride = stride; s.valid = 1;
@@ -393,38 +463,28 @@ HRESULT WINAPI dt_SetFreq(IDirect3DDevice9* dev, UINT idx, UINT freq) {
 
 HRESULT WINAPI dt_SetVSC(IDirect3DDevice9* dev, UINT start, const float* data, UINT count) {
     if (g_cache_enabled && !g_sc.recording_sb && data && count > 0u && start < 256u && count <= 256u - start) {
-        g_cf_total.fetch_add(1, std::memory_order_relaxed);
-        bool all_valid = true;
-        for (UINT i = 0; i < count; ++i) {
-            if (!g_sc.vsc_valid[start + i]) { all_valid = false; break; }
-        }
-        const size_t bytes = static_cast<size_t>(count) * 16u;
+        ++g_rt_cf_total;
         float* dst = g_sc.vsc + start * 4u;
-        if (all_valid && std::memcmp(dst, data, bytes) == 0) {
-            g_cf_skip.fetch_add(1, std::memory_order_relaxed);
+        if (ShadowCache::mask_all_set(g_sc.vsc_mask, start, count) && float4_eq_simd(dst, data, count)) {
+            ++g_rt_cf_skip;
             return D3D_OK;
         }
-        std::memcpy(dst, data, bytes);
-        std::memset(g_sc.vsc_valid + start, 1, count);
+        float4_copy_simd(dst, data, count);
+        ShadowCache::mask_set_range(g_sc.vsc_mask, start, count);
     }
     return g_oSetVSC(dev, start, data, count);
 }
 
 HRESULT WINAPI dt_SetPSC(IDirect3DDevice9* dev, UINT start, const float* data, UINT count) {
     if (g_cache_enabled && !g_sc.recording_sb && data && count > 0u && start < 224u && count <= 224u - start) {
-        g_cf_total.fetch_add(1, std::memory_order_relaxed);
-        bool all_valid = true;
-        for (UINT i = 0; i < count; ++i) {
-            if (!g_sc.psc_valid[start + i]) { all_valid = false; break; }
-        }
-        const size_t bytes = static_cast<size_t>(count) * 16u;
+        ++g_rt_cf_total;
         float* dst = g_sc.psc + start * 4u;
-        if (all_valid && std::memcmp(dst, data, bytes) == 0) {
-            g_cf_skip.fetch_add(1, std::memory_order_relaxed);
+        if (ShadowCache::mask_all_set(g_sc.psc_mask, start, count) && float4_eq_simd(dst, data, count)) {
+            ++g_rt_cf_skip;
             return D3D_OK;
         }
-        std::memcpy(dst, data, bytes);
-        std::memset(g_sc.psc_valid + start, 1, count);
+        float4_copy_simd(dst, data, count);
+        ShadowCache::mask_set_range(g_sc.psc_mask, start, count);
     }
     return g_oSetPSC(dev, start, data, count);
 }

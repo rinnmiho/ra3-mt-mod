@@ -14,7 +14,16 @@ struct HostConfig {
     bool enable_mt_collision = false;      // Safe MP default: native CollisionGrid unless explicitly opted-in for SP/LAN
     bool enable_offscreen_drawable_cull = false; // Disabled by default: avoids camera-asymmetric Drawable skipping & click lag
     bool enable_d3d9_state_cache = true;   // Frame-scoped D3D9 state & shader-constant dedup cache (pure T_RENDER, lossless)
+    bool enable_input_opt = true;          // Client-side WM_MOUSEMOVE coalescer for 1000Hz-8000Hz mice (100% lossless & MP-safe)
     bool enable_light_grid_opt = true;     // AVX2 2D Spatial Hash Grid for T_RENDER point-light add/query (pure T_RENDER, lossless)
+    bool enable_particle_batch_opt = true; // Pure T_RENDER FXParticleSystemManager::renderBucket template-grouping batcher (lossless)
+    bool enable_particle_list_opt = true;  // O(1) addSystem/removeSystem + createSystem FloodCap (auto-yielded when Astra Render is detected)
+    uint32_t particle_max_per_template = 0;// 0 = 100% lossless unlimited; >0 caps redundant identical emitters per render bucket
+    uint32_t particle_flood_cap = 32;      // 0 = lossless unlimited; >0 caps non-critical duplicate emitters in createSystem ONLY during extreme floods (>1200 active)
+    uint32_t particle_flood_threshold = 1200; // Active system count threshold before particle_flood_cap activates (normal matches <600 = untouched)
+    uint32_t gpu_particle_vb_cap = 256;    // Hard ceiling on 80KB GPUParticlePool dynamic VBs (0 = unlimited; prevents 0x006CB6B0 -> 0x009C6C48 OOM crash under 120FPS/Corona)
+    uint32_t gpu_particle_min_free_va_mb = 512; // Min free 32-bit VA space required to grow GPUParticlePool beyond initial 32 VBs
+    bool sideload_sage_unlocked = true;    // If CnCFpsUnlocker.dll exists alongside DXVK d3d9.dll, side-load it cleanly via CLR v4.0 outside Loader Lock
     bool multiplayer_safe = true;          // Safe MP default: strict lockstep determinism & native collision in online/LAN MP
     bool enable_profiler = false;          // Default OFF in production (zero QPC overhead)
     bool enable_va_watchdog = true;

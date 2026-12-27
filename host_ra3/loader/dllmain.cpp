@@ -9,11 +9,15 @@
 #include "host_ra3/hooks/bullfrog_bench.hpp"
 #include "host_ra3/hooks/d3d9_render_opt.hpp"
 #include "host_ra3/hooks/hook_manager.hpp"
+#include "host_ra3/hooks/input_opt_hooks.hpp"
 #include "host_ra3/hooks/light_opt_hooks.hpp"
+#include "host_ra3/hooks/particle_opt_hooks.hpp"
+#include "host_ra3/hooks/scene_opt_hooks.hpp"
 #include "host_ra3/hooks/pipeline_hooks.hpp"
 #include "host_ra3/hooks/subsystem_hooks.hpp"
 #include "host_ra3/loader/config.hpp"
 #include "host_ra3/loader/conflict_audit.hpp"
+#include "host_ra3/loader/crash_diag.hpp"
 #include "host_ra3/swarm/swarm_proxy_bridge.hpp"
 #if defined(CORONA_MT_LOCAL_SANDBOX)
 #include "host_ra3/local_sandbox/camera_unlocker.hpp"
@@ -39,20 +43,21 @@ HANDLE g_watchdog_thread = nullptr;
 corona::host::HostConfig g_cfg{};
 corona::job::JobSystem* g_sim_jobs = nullptr;
 std::atomic<bool> g_crash_logged{false};
+std::atomic<uint32_t> g_env_d3d9_kb{0};
+std::atomic<uint8_t> g_env_d3d9_kind{0}; // 0=sys/unknown, 1=local_proxy, 2=local_dxvk
 
 LONG WINAPI corona_veh_handler(EXCEPTION_POINTERS* ep) noexcept {
     if (!ep || !ep->ExceptionRecord || !ep->ContextRecord) return EXCEPTION_CONTINUE_SEARCH;
     const DWORD code = ep->ExceptionRecord->ExceptionCode;
     if (code != EXCEPTION_ACCESS_VIOLATION && code != EXCEPTION_ILLEGAL_INSTRUCTION &&
-        code != EXCEPTION_PRIV_INSTRUCTION && code != EXCEPTION_STACK_OVERFLOW) {
+        code != EXCEPTION_PRIV_INSTRUCTION && code != EXCEPTION_STACK_OVERFLOW &&
+        code != EXCEPTION_INT_DIVIDE_BY_ZERO && code != 0xC0000409u) {
         return EXCEPTION_CONTINUE_SEARCH;
     }
     const auto eip = static_cast<uintptr_t>(ep->ContextRecord->Eip);
     HMODULE mod = nullptr;
-    char mod_name[MAX_PATH] = "unknown";
     if (GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
                            reinterpret_cast<LPCSTR>(eip), &mod) && mod) {
-        GetModuleFileNameA(mod, mod_name, MAX_PATH);
         // Ignore handled IsBadReadPtr/probe access violations inside kernel32/kernelbase SEH
         if (code == EXCEPTION_ACCESS_VIOLATION &&
             (mod == GetModuleHandleW(L"kernel32.dll") || mod == GetModuleHandleW(L"kernelbase.dll"))) {
@@ -62,23 +67,25 @@ LONG WINAPI corona_veh_handler(EXCEPTION_POINTERS* ep) noexcept {
     if (g_crash_logged.exchange(true, std::memory_order_seq_cst)) {
         return EXCEPTION_CONTINUE_SEARCH;
     }
-    char buf[512]{};
-    const uintptr_t fault_addr = (ep->ExceptionRecord->NumberParameters >= 2)
-        ? static_cast<uintptr_t>(ep->ExceptionRecord->ExceptionInformation[1]) : 0;
-    const uintptr_t rw = (ep->ExceptionRecord->NumberParameters >= 1)
-        ? static_cast<uintptr_t>(ep->ExceptionRecord->ExceptionInformation[0]) : 0;
-    const auto* sp = reinterpret_cast<const uint32_t*>(ep->ContextRecord->Esp);
-    std::snprintf(buf, sizeof(buf),
-        "CRASH VEH: code=0x%08lX eip=0x%08X mod=%s+0x%08X rw=%u fault=0x%08X esp=0x%08X [sp0=0x%08X sp1=0x%08X sp2=0x%08X] eax=0x%08X ecx=0x%08X edx=0x%08X",
-        code, static_cast<uint32_t>(eip), mod_name,
-        static_cast<uint32_t>(eip - reinterpret_cast<uintptr_t>(mod)),
-        static_cast<uint32_t>(rw), static_cast<uint32_t>(fault_addr),
-        static_cast<uint32_t>(ep->ContextRecord->Esp),
-        sp ? sp[0] : 0u, sp ? sp[1] : 0u, sp ? sp[2] : 0u,
-        static_cast<uint32_t>(ep->ContextRecord->Eax),
-        static_cast<uint32_t>(ep->ContextRecord->Ecx),
-        static_cast<uint32_t>(ep->ContextRecord->Edx));
-    corona::host::write_host_log(g_cfg.dll_dir, buf);
+
+    const auto d3d_stats = corona::host::get_d3d9_render_opt_stats();
+    const auto p_stats = corona::host::get_particle_opt_stats();
+    const auto i_stats = corona::host::get_input_opt_stats();
+    const uint8_t dkind = g_env_d3d9_kind.load(std::memory_order_relaxed);
+    corona::host::CrashRuntimeSnapshot snap{};
+    snap.d3d9_name = (dkind == 2u) ? "local-dxvk" : ((dkind == 1u) ? "local-proxy" : "sys-d3d9");
+    snap.d3d9_size_kb = g_env_d3d9_kb.load(std::memory_order_relaxed);
+    snap.live_fps = d3d_stats.live_fps;
+    snap.gpu_vb_peak = p_stats.gpu_vb_peak;
+    snap.gpu_vb_capped = p_stats.gpu_vb_capped;
+    snap.part_active_peak = p_stats.list_peak_active;
+    snap.input_events = i_stats.total_events;
+
+    char buf[2048]{};
+    const size_t len = corona::host::format_crash_diagnostics(ep, snap, buf, sizeof(buf));
+    if (len > 0u) {
+        corona::host::append_crash_log_raw(g_cfg.dll_dir_w.c_str(), buf, len);
+    }
     return EXCEPTION_CONTINUE_SEARCH;
 }
 
@@ -104,6 +111,38 @@ void dump_diagnostics_impl(const char* reason) noexcept {
         << " regions=" << va.regions_scanned
         << (va.timed_out ? " [TIMED_OUT]" : "") << "\n";
 
+    const auto pstats = corona::host::get_particle_opt_stats();
+    if (pstats.installed || pstats.list_opt_installed) {
+        oss << "[ParticleBatchOpt] buckets=" << pstats.buckets_processed
+            << " systems=" << pstats.systems_batched
+            << " batches=" << pstats.batches_before << "->" << pstats.batches_after
+            << " capped=" << pstats.systems_capped << "\n";
+        oss << "[ParticleListOpt] adds=" << pstats.list_adds
+            << " removes=" << pstats.list_removes
+            << " o1_hits=" << pstats.list_o1_hits
+            << " rebuilds=" << pstats.list_rebuilds
+            << " peak_active=" << pstats.list_peak_active
+            << " gpu_vb_peak=" << pstats.gpu_vb_peak
+            << " gpu_vb_capped=" << pstats.gpu_vb_capped << "\n";
+    }
+    const auto sstats = corona::host::get_scene_opt_stats();
+    if (sstats.installed) {
+        oss << "[SceneQuadOpt] quad_adds=" << sstats.quad_adds
+            << " dup_skips=" << sstats.quad_add_dup_skips
+            << " quad_rem_o1=" << sstats.quad_rem_o1
+            << " quad_rem_fb=" << sstats.quad_rem_fallback
+            << " scene_rem_o1=" << sstats.scene_rem_o1
+            << " scene_rem_fb=" << sstats.scene_rem_fallback << "\n";
+    }
+
+    const auto istats = corona::host::get_input_opt_stats();
+    if (istats.installed) {
+        oss << "[InputOpt] events=" << istats.total_events
+            << " moves_rx=" << istats.moves_received
+            << " coalesced=" << istats.moves_coalesced
+            << " moves_emitted=" << istats.moves_emitted
+            << " clicks_wheels=" << istats.non_move_events << "\n";
+    }
     if (corona::telemetry::PipelineProfiler::instance().is_enabled()) {
         oss << corona::telemetry::PipelineProfiler::instance().format_summary();
     }
@@ -132,15 +171,20 @@ unsigned long __stdcall watchdog_thread_proc(void* param) noexcept {
         if (g_watchdog_stop.load(std::memory_order_seq_cst)) break;
         ++elapsed_sec;
 
-        if (g_cfg.enable_va_watchdog && (elapsed_sec % 5u) == 0u) {
-            const auto va = corona::base::sample_va_space(50);
-            const uint64_t free_mb = va.total_free_bytes / (1024 * 1024);
-            if (free_mb < g_cfg.va_warn_free_mb) {
-                std::ostringstream oss;
-                oss << "WARN [VA_32 LOW]: free=" << free_mb
-                    << "MB largest_block=" << (va.largest_free_block / (1024 * 1024))
-                    << "MB commit=" << (va.total_committed_bytes / (1024 * 1024)) << "MB";
-                corona::host::write_host_log(g_cfg.dll_dir, oss.str());
+        if (g_cfg.enable_va_watchdog && (elapsed_sec % 2u) == 0u) {
+            MEMORYSTATUSEX ms{};
+            ms.dwLength = sizeof(ms);
+            if (GlobalMemoryStatusEx(&ms)) {
+                const uint32_t free_mb = static_cast<uint32_t>(ms.ullAvailVirtual / (1024ull * 1024ull));
+                corona::host::update_cached_va_free_mb(free_mb);
+                if ((elapsed_sec % 6u) == 0u && free_mb < g_cfg.va_warn_free_mb) {
+                    const auto va = corona::base::sample_va_space(50);
+                    std::ostringstream oss;
+                    oss << "WARN [VA_32 LOW]: free=" << free_mb
+                        << "MB largest_block=" << (va.largest_free_block / (1024 * 1024))
+                        << "MB commit=" << (va.total_committed_bytes / (1024 * 1024)) << "MB";
+                    corona::host::write_host_log(g_cfg.dll_dir, oss.str());
+                }
             }
         }
 
@@ -170,7 +214,7 @@ int __stdcall CoronaMT_Initialize() noexcept {
 
     g_cfg = corona::host::load_host_config(g_self_module);
     AddVectoredExceptionHandler(1, &corona_veh_handler);
-    corona::host::write_host_log(g_cfg.dll_dir, "=== CoronaMT v1.0.3 (Pure-Render Default, BattleNet 3 + MP-Safe) Starting ===");
+    corona::host::write_host_log(g_cfg.dll_dir, "=== CoronaMT v1.0.4 (Pure-Render Default + ParticleBatchOpt, BattleNet 3 + MP-Safe) Starting ===");
 
     if (!g_cfg.enabled) {
         corona::host::write_host_log(g_cfg.dll_dir, "INFO: Disabled via CoronaMT.ini (enabled=0)");
@@ -183,6 +227,8 @@ int __stdcall CoronaMT_Initialize() noexcept {
     }
 
     const auto env = corona::host::probe_runtime_environment(g_cfg);
+    g_env_d3d9_kb.store(env.d3d9_size_kb, std::memory_order_relaxed);
+    g_env_d3d9_kind.store(env.has_dxvk_d3d9 ? 2u : (env.has_local_d3d9 ? 1u : 0u), std::memory_order_relaxed);
     corona::host::apply_main_thread_ccd0_affinity(env.topology, g_cfg);
 
     corona::telemetry::PipelineProfiler::instance().set_enabled(g_cfg.enable_profiler);
@@ -213,9 +259,13 @@ int __stdcall CoronaMT_Initialize() noexcept {
     corona::host::install_pipeline_hooks(g_cfg, g_sim_jobs);
     corona::host::install_subsystem_hooks(g_cfg, g_sim_jobs);
     corona::host::install_d3d9_render_optimizer(g_cfg);
+    corona::host::install_input_opt_hooks(g_cfg);
     corona::host::install_light_opt_hooks(g_cfg);
+    corona::host::install_particle_opt_hooks(g_cfg, env.has_astra_render);
+    corona::host::install_scene_opt_hooks(g_cfg);
     corona::host::init_bullfrog_benchmark(g_cfg);
     corona::host::init_swarm_proxy_bridge(g_cfg, g_sim_jobs);
+    corona::host::try_sideload_sage_unlocked_clr(g_cfg, env);
 #if defined(CORONA_MT_LOCAL_SANDBOX)
     corona::host::install_local_camera_unlocker(g_cfg);
     corona::host::install_lossless_mesh_capturer(g_cfg);

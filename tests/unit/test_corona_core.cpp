@@ -4,6 +4,8 @@
 #include "core/base/sync_primitives.hpp"
 #include "core/job/job_system.hpp"
 #include "core/pathfind/parallel_astar.hpp"
+#include "core/render_frame/particle_batch_sorter.hpp"
+#include "core/render_frame/particle_list_index.hpp"
 #include "core/render_frame/point_light_grid.hpp"
 #include "core/render_frame/render_snapshot.hpp"
 #include "core/shroud/incremental_shroud.hpp"
@@ -509,6 +511,241 @@ void test_point_light_grid_parity() {
                 grid.has_avx2() ? 1 : 0, lights.size());
 }
 
+void test_particle_batch_sorter_parity() {
+    using namespace corona::render;
+    std::vector<ParticleBucketEntry> entries;
+    // Simulate 240 interleaved particle systems across 12 templates & 2 draw vtables
+    constexpr size_t kN = 240;
+    for (size_t i = 0; i < kN; ++i) {
+        const uintptr_t tmpl = 0x10000000u + (i % 12u) * 0x100u;
+        const uintptr_t vtbl = 0x00C00000u + (i % 2u) * 0x40u;
+        entries.push_back(ParticleBucketEntry{
+            reinterpret_cast<void*>(0x20000000u + i * 16u), vtbl, tmpl, static_cast<uint32_t>(i)});
+    }
+    auto entries_capped = entries;
+
+    std::vector<void*> out_render, out_deferred;
+    const auto r_lossless = ParticleBatchSorter::batch_entries(entries, 0u, out_render, out_deferred);
+    CHECK(r_lossless.render_count == kN);
+    CHECK(r_lossless.capped_count == 0u);
+    CHECK(out_deferred.empty());
+    CHECK(r_lossless.batches_before == kN); // every adjacent system differed
+    CHECK(r_lossless.batches_after == 12u); // collapsed into 12 contiguous GPU batches!
+
+    // Verify exact relative order preserved within every template group
+    for (size_t i = 1; i < entries.size(); ++i) {
+        if (entries[i].draw_vtable == entries[i - 1].draw_vtable &&
+            entries[i].tmpl_ptr == entries[i - 1].tmpl_ptr) {
+            CHECK(entries[i].orig_index > entries[i - 1].orig_index);
+        }
+    }
+
+    // Verify optional cap keeps newest K per template
+    const auto r_cap = ParticleBatchSorter::batch_entries(entries_capped, 8u, out_render, out_deferred);
+    CHECK(r_cap.render_count == 12u * 8u);
+    CHECK(r_cap.capped_count == kN - 12u * 8u);
+    CHECK(out_deferred.size() == r_cap.capped_count);
+    std::printf("  [PASS] ParticleBatchSorter lossless batching (%zu -> %zu batches, 20.0x reduction) & newest-K cap\n",
+                r_lossless.batches_before, r_lossless.batches_after);
+}
+
+void test_particle_list_index_parity() {
+    using corona::render::EastlListNode;
+    using corona::render::ParticleListIndex;
+
+    struct Item {
+        uint64_t key;
+        EastlListNode fast_node;
+        EastlListNode ref_node;
+    };
+
+    auto get_key = [](void* v) -> uint64_t {
+        return v ? static_cast<Item*>(v)->key : 0ull;
+    };
+
+    EastlListNode fast_sent{nullptr, nullptr, nullptr};
+    fast_sent.next = fast_sent.prev = &fast_sent;
+    EastlListNode ref_sent{nullptr, nullptr, nullptr};
+    ref_sent.next = ref_sent.prev = &ref_sent;
+
+    auto link_before = [](EastlListNode* pos, EastlListNode* node) {
+        node->next = pos;
+        node->prev = pos->prev;
+        pos->prev->next = node;
+        pos->prev = node;
+    };
+    auto unlink = [](EastlListNode* node) {
+        node->prev->next = node->next;
+        node->next->prev = node->prev;
+        node->next = node->prev = nullptr;
+    };
+
+    ParticleListIndex idx;
+    idx.sync_ends(&fast_sent);
+    std::vector<std::unique_ptr<Item>> pool;
+    std::vector<Item*> active;
+    std::mt19937 rng(987654321u);
+    const uint64_t key_palette[] = {
+        0ull, 0ull, 0x0000000100000001ull, 0x0000000100000005ull,
+        0x0000000200000000ull, 0x0000000500000010ull, 0x0000001000000000ull,
+        0x0000001000000001ull, 0x000000FF00000000ull
+    };
+
+    constexpr int kOps = 5000;
+    for (int op = 0; op < kOps; ++op) {
+        const bool do_add = active.empty() || (rng() % 100 < 58);
+        if (do_add) {
+            auto it = std::make_unique<Item>();
+            it->key = key_palette[rng() % (sizeof(key_palette) / sizeof(key_palette[0]))];
+            it->fast_node.value = it.get();
+            it->ref_node.value = it.get();
+
+            // Reference naive O(N) insertion (EXACT RA3 1.12 0x006CAA60 semantics including
+            // non-first-hit predecessor quirk: target = (stop==root)?root : (stop==first)?first : stop->prev)
+            EastlListNode* ref_stop = &ref_sent;
+            if (it->key != 0ull) {
+                EastlListNode* cur = ref_sent.next;
+                while (cur != &ref_sent) {
+                    if (get_key(cur->value) < it->key) break;
+                    cur = cur->next;
+                }
+                ref_stop = cur;
+            }
+            EastlListNode* ref_target = &ref_sent;
+            if (ref_stop != &ref_sent) {
+                ref_target = (ref_stop == ref_sent.next) ? ref_stop : ref_stop->prev;
+            }
+            link_before(ref_target, &it->ref_node);
+
+            // Fast O(1) stop-cache insertion via ParticleListIndex
+            CHECK(idx.ends_match(&fast_sent));
+            EastlListNode* fast_stop = idx.find_or_scan_stop(&fast_sent, it->key, get_key);
+            CHECK(fast_stop != nullptr);
+            EastlListNode* fast_target = ParticleListIndex::compute_ea_insert_target(&fast_sent, fast_stop);
+            link_before(fast_target, &it->fast_node);
+            idx.on_inserted(&fast_sent, &it->fast_node, it.get(), it->key, fast_stop);
+
+            active.push_back(it.get());
+            pool.push_back(std::move(it));
+        } else {
+            const size_t pick = rng() % active.size();
+            Item* victim = active[pick];
+            active[pick] = active.back();
+            active.pop_back();
+
+            // Reference head-first linear remove (exact EA 0x006C7A90)
+            EastlListNode* rcur = ref_sent.next;
+            while (rcur != &ref_sent && rcur->value != victim) rcur = rcur->next;
+            CHECK(rcur == &victim->ref_node);
+            unlink(rcur);
+
+            // Fast O(1) remove
+            CHECK(idx.ends_match(&fast_sent));
+            EastlListNode* found = nullptr;
+            CHECK(idx.lookup_for_remove(victim, &fast_sent, found) ==
+                  ParticleListIndex::RemoveLookupResult::kHit);
+            CHECK(found == &victim->fast_node);
+            idx.on_removing(victim, found, &fast_sent, get_key);
+            unlink(found);
+            idx.sync_ends(&fast_sent);
+        }
+
+        // Periodically verify rebuild, miss lookup, and exact node-by-node list equality
+        if ((op % 100) == 0 || op == kOps - 1) {
+            if ((op % 500) == 200) {
+                CHECK(idx.rebuild_from_list(&fast_sent));
+            }
+            // Non-existent object lookup must return kNotFound without disturbing index
+            EastlListNode* ghost = nullptr;
+            Item absent{};
+            CHECK(idx.lookup_for_remove(&absent, &fast_sent, ghost) ==
+                  ParticleListIndex::RemoveLookupResult::kNotFound);
+
+            CHECK(idx.size() == active.size());
+            CHECK(idx.ends_match(&fast_sent));
+            EastlListNode* fn = fast_sent.next;
+            EastlListNode* rn = ref_sent.next;
+            size_t count = 0;
+            while (fn != &fast_sent && rn != &ref_sent) {
+                CHECK(fn->value == rn->value);
+                fn = fn->next;
+                rn = rn->next;
+                ++count;
+            }
+            CHECK(fn == &fast_sent && rn == &ref_sent && count == active.size());
+        }
+    }
+    CHECK(idx.stop_cache_hits() > 1000u);
+
+    // Test 2: Batch-cleanup scale (>2,000 nodes) + rebuild without M+0x80 (immune to 0->0xFFFFFFFF wrap)
+    {
+        EastlListNode big_sent{nullptr, nullptr, nullptr};
+        big_sent.next = big_sent.prev = &big_sent;
+        constexpr size_t kBigN = 2500;
+        std::vector<Item> items(kBigN);
+        for (size_t i = 0; i < kBigN; ++i) {
+            items[i].key = key_palette[i % (sizeof(key_palette) / sizeof(key_palette[0]))];
+            items[i].fast_node.value = &items[i];
+            link_before(&big_sent, &items[i].fast_node);
+        }
+        ParticleListIndex big_idx;
+        CHECK(big_idx.rebuild_from_list(&big_sent));
+        CHECK(big_idx.size() == kBigN);
+        // Simulate draining entire list from head (as 0x006D1CD0 batch cleanup does while M+0x80 wraps)
+        for (size_t i = 0; i < kBigN; ++i) {
+            EastlListNode* node = nullptr;
+            CHECK(big_idx.lookup_for_remove(&items[i], &big_sent, node) ==
+                  ParticleListIndex::RemoveLookupResult::kHit);
+            big_idx.on_removing(&items[i], node, &big_sent, get_key);
+            unlink(node);
+            big_idx.sync_ends(&big_sent);
+        }
+        CHECK(big_idx.size() == 0u);
+        CHECK(big_sent.next == &big_sent);
+        CHECK(big_idx.ends_match(&big_sent));
+    }
+
+    // Test 3: In-place key mutation stale-stop detection (B2-09 defense) + duplicate-value guard
+    {
+        EastlListNode mut_sent{nullptr, nullptr, nullptr};
+        mut_sent.next = mut_sent.prev = &mut_sent;
+        ParticleListIndex mut_idx;
+        mut_idx.sync_ends(&mut_sent);
+
+        Item a{0x10ull, {}, {}}, b{0x02ull, {}, {}}, c{0x10ull, {}, {}};
+        a.fast_node.value = &a;
+        b.fast_node.value = &b;
+        c.fast_node.value = &c;
+
+        auto ins_ea = [&](Item& it) {
+            EastlListNode* st = mut_idx.find_or_scan_stop(&mut_sent, it.key, get_key);
+            EastlListNode* tg = ParticleListIndex::compute_ea_insert_target(&mut_sent, st);
+            link_before(tg, &it.fast_node);
+            mut_idx.on_inserted(&mut_sent, &it.fast_node, &it, it.key, st);
+        };
+        ins_ea(a);
+        ins_ea(b);
+        ins_ea(c); // caches stop(0x10) = &b.fast_node
+        // Mutate b's key in-place so b is no longer < 0x10!
+        b.key = 0x20ull;
+        EastlListNode* st_after_mut = mut_idx.find_or_scan_stop(&mut_sent, 0x10ull, get_key);
+        CHECK(st_after_mut == &mut_sent);
+        CHECK(mut_idx.stop_cache_stale_drops() == 1u);
+
+        // Duplicate value guard: inserting same value pointer twice marks it kAmbiguousOrCorrupt
+        EastlListNode dup_node{nullptr, nullptr, &a};
+        link_before(&mut_sent, &dup_node);
+        mut_idx.on_inserted(&mut_sent, &dup_node, &a, 0ull, &mut_sent);
+        EastlListNode* out = nullptr;
+        CHECK(mut_idx.lookup_for_remove(&a, &mut_sent, out) ==
+              ParticleListIndex::RemoveLookupResult::kAmbiguousOrCorrupt);
+    }
+
+    std::printf("  [PASS] ParticleListIndex 5,000-op EA-exact fuzz parity (hits=%llu, misses=%llu) + 2,500-node cleanup + B2-09 stale-key guard\n",
+                static_cast<unsigned long long>(idx.stop_cache_hits()),
+                static_cast<unsigned long long>(idx.stop_cache_misses()));
+}
+
 } // namespace
 
 int main() {
@@ -527,6 +764,8 @@ int main() {
     test_vfx_and_skinning_parity(jobs);
     test_render_snapshot_and_dedup();
     test_point_light_grid_parity();
+    test_particle_batch_sorter_parity();
+    test_particle_list_index_parity();
 
     jobs.shutdown();
     std::printf("ALL CORE UNIT & PARITY TESTS PASSED!\n");

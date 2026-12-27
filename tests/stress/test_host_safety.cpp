@@ -3,6 +3,7 @@
 #include "host_ra3/hooks/hook_manager.hpp"
 #include "host_ra3/hooks/inline_hook.hpp"
 #include "host_ra3/loader/conflict_audit.hpp"
+#include "host_ra3/loader/crash_diag.hpp"
 
 #include <atomic>
 #include <cstdio>
@@ -132,12 +133,57 @@ void test_inline_hook_and_lifo_teardown() {
     std::printf("  [PASS] x86 InlineHook prologue guard, <5B reject, concurrent drain & LIFO teardown\n");
 }
 
+__declspec(noinline) int crash_diag_leaf_fault() {
+    volatile int* bad_ptr = reinterpret_cast<volatile int*>(0x00000008u);
+    *bad_ptr = 0x12345678;
+    return 1;
+}
+
+int crash_diag_filter(EXCEPTION_POINTERS* ep, char* out_buf, size_t out_cap, size_t* out_len) noexcept {
+    corona::host::CrashRuntimeSnapshot snap{};
+    snap.d3d9_name = "local-dxvk";
+    snap.d3d9_size_kb = 8101u;
+    snap.live_fps = 59.8f;
+    snap.gpu_vb_peak = 256u;
+    snap.gpu_vb_capped = 42u;
+    snap.part_active_peak = 3200u;
+    snap.input_events = 9001u;
+    *out_len = corona::host::format_crash_diagnostics(ep, snap, out_buf, out_cap);
+    return EXCEPTION_EXECUTE_HANDLER;
+}
+
+__declspec(noinline) int crash_diag_mid_caller(char* out_buf, size_t out_cap, size_t* out_len) {
+    __try {
+        return crash_diag_leaf_fault();
+    } __except (crash_diag_filter(GetExceptionInformation(), out_buf, out_cap, out_len)) {
+        return 0;
+    }
+}
+
+void test_crash_diagnostics_formatter() {
+    char buf[2048]{};
+    size_t len = 0u;
+    crash_diag_mid_caller(buf, sizeof(buf), &len);
+    CHECK(len > 128u);
+    CHECK(std::strstr(buf, "CRASH VEH: code=0xC0000005") != nullptr);
+    CHECK(std::strstr(buf, "fault=0x00000008") != nullptr);
+    CHECK(std::strstr(buf, "va_free=") != nullptr);
+    CHECK(std::strstr(buf, "CRASH REGS:") != nullptr);
+    CHECK(std::strstr(buf, "sp[0..7]=") != nullptr);
+    CHECK(std::strstr(buf, "CRASH TRACE: #0 test_host_safety.exe+0x") != nullptr);
+    CHECK(std::strstr(buf, " <- ") != nullptr);
+    CHECK(std::strstr(buf, "CRASH STATE: d3d9=local-dxvk(8101KB) fps=59.8 gpu_vb_peak=256 gpu_vb_capped=42 part_peak=3200 input_ev=9001") != nullptr);
+    std::printf("  [PASS] VEH crash diagnostics (VA headroom + GP regs + EBP/FPO CALL-site stack scan + state)\n");
+    std::printf("  [Sample Output]\n%s", buf);
+}
+
 } // namespace
 
 int main() {
     std::printf("=== CoronaMT x86 Host Safety & Hook Tests ===\n");
     test_conflict_audit();
     test_inline_hook_and_lifo_teardown();
+    test_crash_diagnostics_formatter();
     std::printf("ALL HOST SAFETY TESTS PASSED!\n");
     return 0;
 }

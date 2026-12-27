@@ -7,6 +7,27 @@
 
 ## 更新日志
 
+### v1.0.4（粒子与场景渲染深度优化 · 高回报率鼠标聚合 · DXVK+高帧率共存 · Astra 自动兼容 · 增强崩溃诊断）
+- **1. 粒子系统全链路纯渲染优化（`enable_particle_batch_opt=1` / `enable_particle_list_opt=1`，默认开启，纯渲染层不触碰逻辑与联机 CRC）**：
+  - **模板合批归并（`0x005BF050`）**：在 `FXParticleSystemManager::renderBucket` 中按 `(draw_vtable, template_ptr)` 稳定归并同模板粒子发射器，合并动态顶点缓冲提交与 DrawCall，并提供可选渲染上限配置 `particle_max_per_template=0`（默认 `0` 无损不限制）。
+  - **SSE 拖尾/粒子顶点内核（`0x006BDE60`）**：使用 SSE 加速 `StreakRibbon` 拖尾块遍历与粒子顶点构建。
+  - **O(1) 粒子链表索引（`0x006CAA60` / `0x006C7A90`）**：消除原版大团战下粒子发射器链表的 `O(N)` 扫描插入/删除开销（与原版语义对齐，5,000 次随机操作一致性校验通过）。
+  - **自适应洪峰保护（`0x006D1DC0`，`particle_flood_cap=32` / `particle_flood_threshold=1200`）**：常规对局（活跃粒子系统 < 1200）完全不干预；极端千单位/8 人大团战洪峰时，仅对同模板重复的非关键特效发射器做上限保护（保护优先级 6 的超武/信标等关键特效）。
+  - **GPU 粒子显存/虚拟地址防爆护盾（`0x006CB6B0`，`gpu_particle_vb_cap=256` / `gpu_particle_min_free_va_mb=512`）**：在 `GPUParticlePool::allocNewVB` 限制 80 KB 动态 VB 无限膨胀并在 32 位剩余虚拟内存低于阈值时停止扩容，缓解原生 D3D9 / 高帧率补丁在极端交战下虚拟地址耗尽引发的 `0x009C6C48` 空指针崩溃。
+- **2. 场景渲染管线优化（`W3DScene`，默认开启，纯渲染层无损）**：
+  - **O(1) 场景列表维护（`0x009B38C0` / `0x009A8400` / `0x009AD2C0`）**、**AVX2 视锥体剔除（`0x009B5FC0`）** 与 **AVX2 骨骼蒙皮调色板收集（`0x0099E560`）**。
+- **3. 高回报率鼠标（1000Hz–8000Hz）`WM_MOUSEMOVE` 帧内聚合（`enable_input_opt=1`，默认开启，纯客户端输入层）**：
+  - 在 `0x005000E0` / `0x00875C60` / `0x004FD2D0` / `0x004FFEA0` 合并同一帧内连续冗余的鼠标移动事件，防止高回报率鼠标在帧率波动时塞满 64 槽原版输入队列而顶掉点击/框选/下令事件；按键、滚轮与拖拽端点全部无损原序保留。
+- **4. DXVK 与 120 FPS 高帧率补丁（`CnCFpsUnlocker.dll`）共存侧载（`sideload_sage_unlocked=1`）**：
+  - 保留 8 MB DXVK `d3d9.dll` 时，若 `Data\` 同目录存在 `CnCFpsUnlocker.dll`，通过动态加载 `mscoree.dll`（CLR v4.0）自动侧载高帧率/1.5× 视角/自动维修补丁，无需替换 DXVK 的 `d3d9.dll`。
+- **5. Astra Render 自动探测与无冲突共存**：
+  - 运行时自动检测 Astra Render（`tail70/47/46_runtime.dll` 及 `TAIL46/47/70_ENABLE` 环境变量与入口字节），检测到时自动仅退让 3 个重叠的粒子管理器地址（`0x006CAA60` / `0x006C7A90` / `0x006D1DC0`），其余 D3D9、光源、粒子合批、场景剔除、输入优化与防爆护盾保持生效。
+- **6. 增强型 VEH 崩溃诊断与启动环境识别**：
+  - 崩溃日志改用零堆分配 Win32 直写，记录剩余 32 位虚拟内存（`va_free`）、完整通用寄存器、EBP 链 + 可穿透 FPO（`/Oy`）的 `CALL` 指令校验栈回溯以及当前 `d3d9`/粒子/帧率状态快照；启动日志 `ENV:` 同步标注 `d3d9.dll` 体积与来源，便于社区反馈排查。
+- **实机与门禁验证记录**：
+  - 本机测试原版 1.12 与日冕 3.259（2560×1440，500 vs 500 天启连续交战 54 秒，DXVK + 高帧率补丁 + CoronaMT 同开）：粒子更新耗时由 `89.08 ms/f` 降至 `0.90 ms/f`，峰值帧耗时由 `7563 ms` 降至 `574.5 ms`，进程内存稳定在 `1640–1656 MB`、剩余虚拟地址 `1757 MB`，期间未发生崩溃；Astra `launch_manual.py --mode adopt` 四者同开实机启动正常、自动退让生效。
+  - 当前仍保留 `v1.0.3` 发布版供按需回退，如在实际联机或单机遇到异常，欢迎附 `Data\CoronaMT.log` 在 Issues 反馈。
+
 ### v1.0.3（纯渲染安全默认档 · 响应联机不同步与指令失效反馈）
 - **根据公测玩家在 8 人日冕自定义脚本图（如《血战太平洋》）中的开局不同步及偶发操作不生效反馈，默认配置收缩为“纯渲染线程（`T_RENDER`）安全档”**：
   1. **默认关闭全局 TLS 内存池 Hook（`enable_tls_allocator=0`）**：
@@ -71,19 +92,19 @@
 | 纯原版 vs `CoronaMT` 默认联机安全档（5 项优化） | **60 / 60 (100%)** | `0x0036822E` | **0 Desync（支持单边安装联机）** |
 | 纯原版 vs `CoronaMT` 全开（含 8 线程 AVX2 碰撞） | **60 / 60 (100%)** | `0x0036822E` | **0 Desync** |
 
-- **默认配置（`v1.0.3` 纯渲染安全档）**：仅启用 2 项纯 `T_RENDER` 渲染优化（AVX2 动态点光源网格 + D3D9 状态/常量去重缓存，外加双 CCD 处理器自动绑核），**不挂钩内存分配器、逻辑更新、单位表现更新、命令队列与网络模块**。
+- **默认配置（`v1.0.4` 纯渲染安全档）**：默认仅启用纯渲染与客户端输入层优化（AVX2 动态点光源网格 + 粒子合批/SSE 拖尾/O(1) 链表/洪峰与显存防爆护盾 + W3D 场景 O(1)/AVX2 剔除蒙皮 + D3D9 状态/常量去重缓存 + 高回报率鼠标移动聚合 + 双 CCD 绑核），**不挂钩内存分配器、逻辑更新、单位表现更新、命令队列与网络模块**。
 - 单人遭遇战或需要实验性多线程碰撞时，可在 `CoronaMT.ini` 中手动开启 `enable_subsystem_hooks=1` 与 `enable_mt_collision=1`（`multiplayer_safe=1` 时进入联机对局会自动回退原生碰撞）。
 
 ---
 
 ## 三、快速安装（单文件 EXE 一键安装器 · 支持 GitHub 在线拉取最新版）
 
-1. 前往本仓库 **Releases** 页面下载单文件 **`CoronaMT_v1.0.3_Installer.exe`**（也可下载手动解压包 `CoronaMT_v1.0.3_Release.zip`）。
-2. 双击运行 **`CoronaMT_v1.0.3_Installer.exe`**，在弹出的系统文件夹选择框中选中你的《红色警戒 3》游戏目录（根目录或 `Data` 子目录均可）。
+1. 前往本仓库 **Releases** 页面下载单文件 **`CoronaMT_v1.0.4_Installer.exe`**（也可下载手动解压包 `CoronaMT_v1.0.4_Release.zip`）。
+2. 双击运行 **`CoronaMT_v1.0.4_Installer.exe`**，在弹出的系统文件夹选择框中选中你的《红色警戒 3》游戏目录（根目录或 `Data` 子目录均可）。
    - 安装器会自动校验 `ra3_1.12.game`；若所选文件夹不是红警 3 目录，会弹窗提示“未检测到红警 3 目录”且不写入任何文件。
    - **内置 GitHub 在线拉取**：运行后会自动通过原生 `WinHTTP`（自动识别系统代理，支持 GitHub API 与 Releases 页面重定向双兜底）查询本仓库最新版本，可一键在线拉取最新 `Release.zip` 安装；若当前网络未连上 GitHub，则自动回退使用安装器内置离线版完成安装。
 3. 提示安装成功后，和平时一样使用日冕启动器、战网 3 (`RA3BattleNet`) 或原版启动器启动游戏即可自动加载。
-4. **一键更新 / 卸载**：再次双击 **`CoronaMT_v1.0.3_Installer.exe`** 并选择同一红警 3 目录，即可一键在线拉取新版覆盖更新或卸载还原（也可手动删除 `Data\` 中的 `CoronaMT.dll`、`winmm.dll`、`CoronaMT.ini`）。
+4. **一键更新 / 卸载**：再次双击 **`CoronaMT_v1.0.4_Installer.exe`** 并选择同一红警 3 目录，即可一键在线拉取新版覆盖更新或卸载还原（也可手动删除 `Data\` 中的 `CoronaMT.dll`、`winmm.dll`、`CoronaMT.ini`）。
 
 > 注意：已本机实测通过战网 3 (`RA3BattleNet 2.0.1.0` / `NativeDll.dll 2.0.0.4`) 与日冕 Mod (`EnhancerCorona.dll` / `RA3LuaBridge.dll` / `Lyi.dll`) 启动进入 3D 对局。如遇其它带严格外部 DLL 白名单反作弊的第三方平台拦截 `Data\winmm.dll`，删除 `winmm.dll` 即可恢复原版。
 
@@ -109,4 +130,4 @@ cmake --build build-x86
   - `job/job_system.{hpp,cpp}`：CCD0/CCD1 拓扑感知 + `WaitOnAddress` Fork-Join 线程池
   - `pathfind/`、`shroud/`、`vfx_skin/`、`swarm/`、`base/`、`telemetry/`
 - `host_ra3/`：RA3 1.12 x86 适配层、日冕 `EnhancerCorona`/`RA3LuaBridge` 冲突白名单审计、持久化跳板 InlineHook 与 LIFO 逆序关闸卸载。
-- `tests/` & `scripts/quality_gate.py`：位精确一致性单测、16 线程并发压测、AVX2 反汇编指令审计、PE 安全检查与 20/20 入口字节门禁。
+- `tests/` & `scripts/quality_gate.py`：位精确一致性单测、16 线程并发压测、AVX2 反汇编指令审计、PE 安全检查与 35/35 入口字节门禁。

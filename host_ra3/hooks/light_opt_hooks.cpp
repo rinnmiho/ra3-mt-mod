@@ -53,10 +53,11 @@ InlineHook g_hook_collect_aabb{};
 InlineHook g_hook_collect_sphere{};
 base::ShutdownGate g_gate_light{};
 
-std::atomic<uint64_t> g_add_calls{0};
-std::atomic<uint64_t> g_add_merges{0};
-std::atomic<uint64_t> g_sphere_queries{0};
-std::atomic<uint64_t> g_aabb_queries{0};
+// Diagnostic counters (plain uint64_t avoids 32-bit x86 lock cmpxchg8b overhead on T_RENDER hot path!)
+uint64_t g_add_calls = 0;
+uint64_t g_add_merges = 0;
+uint64_t g_sphere_queries = 0;
+uint64_t g_aabb_queries = 0;
 std::atomic<uint32_t> g_peak_lights{0};
 bool g_installed = false;
 
@@ -112,7 +113,7 @@ void __fastcall detour_add_point_light(void* ecx_mgr, void* edx_unused, const Po
         reinterpret_cast<AddPointLightFn>(g_hook_add_light.trampoline)(ecx_mgr, edx_unused, cand);
         return;
     }
-    g_add_calls.fetch_add(1, std::memory_order_relaxed);
+    ++g_add_calls;
 
     auto* vec = reinterpret_cast<EastlLightVec*>(reinterpret_cast<uint8_t*>(ecx_mgr) + 0x58u);
     const size_t count = (vec->begin && vec->end >= vec->begin)
@@ -126,7 +127,7 @@ void __fastcall detour_add_point_light(void* ecx_mgr, void* edx_unused, const Po
         const int32_t hit = grid.find_merge_target(vec->begin, count, *cand, best_metric);
         if (hit >= 0 && best_metric <= 1.0f &&
             *reinterpret_cast<const uint8_t*>(kAddrEnableLightMerge) != 0u) {
-            g_add_merges.fetch_add(1, std::memory_order_relaxed);
+            ++g_add_merges;
             PointLight32& dst = vec->begin[hit];
             const PointLight32 old_copy = dst;
             constexpr double kGamma = 2.200000047683716;
@@ -170,7 +171,7 @@ void __fastcall detour_collect_sphere(void* ecx_mgr, void* edx_unused,
         reinterpret_cast<CollectSphereFn>(g_hook_collect_sphere.trampoline)(ecx_mgr, edx_unused, sphere4, out_vec, max_lights);
         return;
     }
-    g_sphere_queries.fetch_add(1, std::memory_order_relaxed);
+    ++g_sphere_queries;
 
     out_vec->end = out_vec->begin;
     if (max_lights <= 0) return;
@@ -194,7 +195,7 @@ void __fastcall detour_collect_aabb(void* ecx_mgr, void* edx_unused,
         reinterpret_cast<CollectAabbFn>(g_hook_collect_aabb.trampoline)(ecx_mgr, edx_unused, aabb6, out_vec, max_lights);
         return;
     }
-    g_aabb_queries.fetch_add(1, std::memory_order_relaxed);
+    ++g_aabb_queries;
 
     out_vec->end = out_vec->begin;
     if (max_lights <= 0) return;
@@ -255,10 +256,10 @@ bool install_light_opt_hooks(const HostConfig& cfg) noexcept {
 
 LightOptStats get_light_opt_stats() noexcept {
     LightOptStats s{};
-    s.add_calls = g_add_calls.load(std::memory_order_relaxed);
-    s.add_merges = g_add_merges.load(std::memory_order_relaxed);
-    s.sphere_queries = g_sphere_queries.load(std::memory_order_relaxed);
-    s.aabb_queries = g_aabb_queries.load(std::memory_order_relaxed);
+    s.add_calls = g_add_calls;
+    s.add_merges = g_add_merges;
+    s.sphere_queries = g_sphere_queries;
+    s.aabb_queries = g_aabb_queries;
     s.peak_lights = g_peak_lights.load(std::memory_order_relaxed);
     s.installed = g_installed;
     return s;

@@ -316,7 +316,11 @@ bool is_ra3_112_process() noexcept {
     for (DWORD i = 0; i < len; ++i) {
         if (exe[i] == L'\\' || exe[i] == L'/') base = exe + i + 1;
     }
-    return _wcsicmp(base, L"ra3_1.12.game") == 0;
+    if (_wcsicmp(base, L"ra3_1.12.game") == 0) return true;
+    // Also accept renamed cracked/60fps RA3 1.12 binaries (e.g. ra3_1.12_60fps.game)
+    const size_t blen = std::wcslen(base);
+    return (blen >= 13u && _wcsnicmp(base, L"ra3_1.12", 8u) == 0 &&
+            _wcsicmp(base + blen - 5u, L".game") == 0);
 }
 
 void ensure_corona_mt_booted() noexcept {

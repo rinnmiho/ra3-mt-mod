@@ -11,6 +11,7 @@
 #include "host_ra3/hooks/hook_manager.hpp"
 #include "host_ra3/hooks/input_opt_hooks.hpp"
 #include "host_ra3/hooks/light_opt_hooks.hpp"
+#include "host_ra3/hooks/logic_opt_hooks.hpp"
 #include "host_ra3/hooks/particle_opt_hooks.hpp"
 #include "host_ra3/hooks/scene_opt_hooks.hpp"
 #include "host_ra3/hooks/pipeline_hooks.hpp"
@@ -143,6 +144,14 @@ void dump_diagnostics_impl(const char* reason) noexcept {
             << " moves_emitted=" << istats.moves_emitted
             << " clicks_wheels=" << istats.non_move_events << "\n";
     }
+    const auto lstats = corona::host::get_logic_opt_stats();
+    if (lstats.poly_installed || lstats.col_reset_installed) {
+        oss << "[LogicOpt] poly_scans=" << lstats.poly_scans
+            << " early_hits=" << lstats.poly_early_hits
+            << " cells=" << lstats.poly_cells_checked
+            << " col_resets=" << lstats.col_resets
+            << " col_pairs=" << lstats.col_pairs_visited << "\n";
+    }
     if (corona::telemetry::PipelineProfiler::instance().is_enabled()) {
         oss << corona::telemetry::PipelineProfiler::instance().format_summary();
     }
@@ -214,7 +223,7 @@ int __stdcall CoronaMT_Initialize() noexcept {
 
     g_cfg = corona::host::load_host_config(g_self_module);
     AddVectoredExceptionHandler(1, &corona_veh_handler);
-    corona::host::write_host_log(g_cfg.dll_dir, "=== CoronaMT v1.0.4 (Pure-Render Default + ParticleBatchOpt, BattleNet 3 + MP-Safe) Starting ===");
+    corona::host::write_host_log(g_cfg.dll_dir, "=== CoronaMT v1.0.5 (Pure-Render + Bit-Exact LogicOpt, BattleNet 3 + MP-Safe) Starting ===");
 
     if (!g_cfg.enabled) {
         corona::host::write_host_log(g_cfg.dll_dir, "INFO: Disabled via CoronaMT.ini (enabled=0)");
@@ -263,6 +272,7 @@ int __stdcall CoronaMT_Initialize() noexcept {
     corona::host::install_light_opt_hooks(g_cfg);
     corona::host::install_particle_opt_hooks(g_cfg, env.has_astra_render);
     corona::host::install_scene_opt_hooks(g_cfg);
+    corona::host::install_logic_opt_hooks(g_cfg);
     corona::host::init_bullfrog_benchmark(g_cfg);
     corona::host::init_swarm_proxy_bridge(g_cfg, g_sim_jobs);
     corona::host::try_sideload_sage_unlocked_clr(g_cfg, env);

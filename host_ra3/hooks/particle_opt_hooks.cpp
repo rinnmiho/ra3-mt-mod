@@ -363,7 +363,8 @@ void* __fastcall detour_particle_add_sorted(void* ecx_mgr, void* edx_unused, voi
     ++(*count_ptr);
 
     g_list_adds.fetch_add(1, std::memory_order_relaxed);
-    const uint32_t active_now = static_cast<uint32_t>(g_list_index.size());
+    const uint32_t idx_sz = static_cast<uint32_t>(g_list_index.size());
+    const uint32_t active_now = (*count_ptr > idx_sz) ? *count_ptr : idx_sz;
     uint32_t pk = g_list_peak_active.load(std::memory_order_relaxed);
     while (active_now > pk && !g_list_peak_active.compare_exchange_weak(pk, active_now, std::memory_order_relaxed)) {}
 

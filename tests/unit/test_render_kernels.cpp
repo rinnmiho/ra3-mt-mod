@@ -1,4 +1,5 @@
 #include "core/base/mouse_move_coalescer.hpp"
+#include "core/spatial/pathfind_poly_scan.hpp"
 #include "core/render_frame/particle_vertex_kernel.hpp"
 #include "core/render_frame/scene_cull_avx2.hpp"
 
@@ -274,6 +275,75 @@ void test_mouse_move_coalescer() {
                 static_cast<unsigned long long>(c.stats().moves_coalesced));
 }
 
+void test_pathfind_poly_scan_and_col_bucket_parity() {
+    std::mt19937 rng(0x68E960u);
+    std::uniform_real_distribution<float> u_cx(20.0f, 300.0f);
+    std::uniform_real_distribution<float> u_sz(1.0f, 14.0f);
+    std::uniform_real_distribution<float> u_ang(0.0f, 6.2831853f);
+
+    uint64_t total_cells = 0u;
+    uint64_t early_saved = 0u;
+    for (int t = 0; t < 2000; ++t) {
+        const float cx = u_cx(rng), cy = u_cx(rng);
+        const float hx = u_sz(rng), hy = u_sz(rng);
+        const float a = u_ang(rng), ca = std::cos(a), sa = std::sin(a);
+        // Rotated 4-corner footprint matching 0x00693000 -> 0x0068E960
+        const float dx[4] = {-hx, hx, hx, -hx};
+        const float dy[4] = {-hy, -hy, hy, hy};
+        int32_t xs1[4], ys1[4], xs2[4], ys2[4];
+        for (int i = 0; i < 4; ++i) {
+            xs1[i] = xs2[i] = static_cast<int32_t>(cx + dx[i] * ca - dy[i] * sa);
+            ys1[i] = ys2[i] = static_cast<int32_t>(cy + dx[i] * sa + dy[i] * ca);
+        }
+        std::vector<std::pair<int32_t, int32_t>> full_cells;
+        const int rc1 = corona::spatial::scan_polygon_cells_exact(xs1, ys1, 4, [&](int32_t x, int32_t y) noexcept {
+            full_cells.emplace_back(x, y);
+            return false;
+        });
+        total_cells += full_cells.size();
+        if (!full_cells.empty()) {
+            const auto target = full_cells[full_cells.size() / 3u];
+            size_t visited = 0u;
+            bool found = false;
+            const int rc2 = corona::spatial::scan_polygon_cells_exact(xs2, ys2, 4, [&](int32_t x, int32_t y) noexcept {
+                ++visited;
+                if (x == target.first && y == target.second) { found = true; return true; }
+                return false;
+            });
+            CHECK(rc1 == rc2 && found);
+            CHECK(visited <= full_cells.size());
+            early_saved += (full_cells.size() - visited);
+        }
+    }
+    CHECK(total_cells > 10000u && early_saved > 5000u);
+
+    // Verify 1,171-bucket CollisionManager SIMD/AVX2 non-null scanner exact parity
+    constexpr uint32_t kBuckets = 0x493u;
+    std::vector<uint32_t> buckets(kBuckets, 0u);
+    std::uniform_int_distribution<uint32_t> u_coin(0u, 99u);
+    for (int trial = 0; trial < 200; ++trial) {
+        const uint32_t density = static_cast<uint32_t>(trial % 25);
+        for (uint32_t i = 0u; i < kBuckets; ++i) {
+            buckets[i] = (u_coin(rng) < density) ? (0x10000000u + i * 16u) : 0u;
+        }
+        std::vector<uint32_t> ref_idx, sse_idx, avx_idx;
+        for (uint32_t i = 0u; i < kBuckets; ++i) if (buckets[i]) ref_idx.push_back(i);
+        for (uint32_t b = 0u; b < kBuckets; ++b) {
+            b = corona::spatial::find_next_nonnull_u32(buckets.data(), b, kBuckets, false);
+            if (b >= kBuckets) break;
+            sse_idx.push_back(b);
+        }
+        for (uint32_t b = 0u; b < kBuckets; ++b) {
+            b = corona::spatial::find_next_nonnull_u32(buckets.data(), b, kBuckets, true);
+            if (b >= kBuckets) break;
+            avx_idx.push_back(b);
+        }
+        CHECK(sse_idx == ref_idx && avx_idx == ref_idx);
+    }
+    std::printf("  [PASS] PathfindPolyScan (2000 polys, %llu cells, %llu early-exit saved) & AVX2 ColBucket 1171-slot parity\n",
+                static_cast<unsigned long long>(total_cells), static_cast<unsigned long long>(early_saved));
+}
+
 } // namespace
 
 int main() {
@@ -282,6 +352,7 @@ int main() {
     test_streak_ribbon_deque_parity();
     test_avx2_frustum_cull_and_bone_copy_parity();
     test_mouse_move_coalescer();
+    test_pathfind_poly_scan_and_col_bucket_parity();
     std::printf("ALL RENDER KERNEL TESTS PASSED!\n");
     return 0;
 }

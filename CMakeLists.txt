@@ -69,6 +69,7 @@ if(CORONA_MT_BUILD_HOST_RA3 AND CMAKE_SIZEOF_VOID_P EQUAL 4)
         host_ra3/hooks/d3d9_render_opt.cpp
         host_ra3/hooks/input_opt_hooks.cpp
         host_ra3/hooks/light_opt_hooks.cpp
+        host_ra3/hooks/logic_opt_hooks.cpp
         host_ra3/hooks/particle_coalesce_opt.cpp
         host_ra3/hooks/particle_opt_hooks.cpp
         host_ra3/hooks/scene_opt_hooks.cpp
@@ -96,6 +97,7 @@ if(CORONA_MT_BUILD_HOST_RA3 AND CMAKE_SIZEOF_VOID_P EQUAL 4)
             host_ra3/hooks/d3d9_render_opt.cpp
             host_ra3/hooks/input_opt_hooks.cpp
             host_ra3/hooks/light_opt_hooks.cpp
+            host_ra3/hooks/logic_opt_hooks.cpp
             host_ra3/hooks/particle_coalesce_opt.cpp
             host_ra3/hooks/particle_opt_hooks.cpp
             host_ra3/hooks/scene_opt_hooks.cpp

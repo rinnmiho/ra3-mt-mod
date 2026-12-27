@@ -58,6 +58,7 @@ HostConfig load_host_config(void* hmodule) noexcept {
         cfg.enable_light_grid_opt = read_ini_bool_w(p, L"enable_light_grid_opt", cfg.enable_light_grid_opt);
         cfg.enable_particle_batch_opt = read_ini_bool_w(p, L"enable_particle_batch_opt", cfg.enable_particle_batch_opt);
         cfg.enable_particle_list_opt = read_ini_bool_w(p, L"enable_particle_list_opt", cfg.enable_particle_list_opt);
+        cfg.enable_logic_opt = read_ini_bool_w(p, L"enable_logic_opt", cfg.enable_logic_opt);
         cfg.particle_max_per_template = std::clamp(read_ini_u32_w(p, L"particle_max_per_template", cfg.particle_max_per_template), 0u, 1024u);
         cfg.particle_flood_cap = std::clamp(read_ini_u32_w(p, L"particle_flood_cap", cfg.particle_flood_cap), 0u, 512u);
         cfg.particle_flood_threshold = std::clamp(read_ini_u32_w(p, L"particle_flood_threshold", cfg.particle_flood_threshold), 100u, 20000u);

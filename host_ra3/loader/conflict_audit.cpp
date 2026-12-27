@@ -43,7 +43,16 @@ bool verify_ra3_112_image() noexcept {
     if (dos->e_magic != IMAGE_DOS_SIGNATURE) return false;
     const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS32*>(base + dos->e_lfanew);
     if (nt->Signature != IMAGE_NT_SIGNATURE) return false;
-    return nt->FileHeader.TimeDateStamp == kRa3_112_Timestamp;
+    if (nt->FileHeader.TimeDateStamp == kRa3_112_Timestamp) return true;
+
+    // Fallback for cracked / 60-FPS-patched / SecuROM-unpacked RA3 1.12 executables
+    // whose PE timestamp differs from 0x4A53BB67 while preserving exact 1.12 .text layout.
+    static constexpr uint8_t kAnchorBeginScene[6]    = {0x83, 0xEC, 0x30, 0x56, 0x8B, 0xF1}; // 0x009CCF40
+    static constexpr uint8_t kAnchorAddPointLight[6] = {0x83, 0xEC, 0x3C, 0x8B, 0x51, 0x58}; // 0x009AFB80
+    static constexpr uint8_t kAnchorRenderBucket[6]  = {0x83, 0xEC, 0x08, 0x53, 0x55, 0x57}; // 0x005BF050
+    return verify_live_prologue(0x009CCF40u, kAnchorBeginScene, sizeof(kAnchorBeginScene)) &&
+           verify_live_prologue(0x009AFB80u, kAnchorAddPointLight, sizeof(kAnchorAddPointLight)) &&
+           verify_live_prologue(0x005BF050u, kAnchorRenderBucket, sizeof(kAnchorRenderBucket));
 }
 
 bool verify_live_prologue(uintptr_t va, const uint8_t* expected, size_t len) noexcept {

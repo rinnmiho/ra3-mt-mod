@@ -18,6 +18,7 @@ struct HostConfig {
     bool enable_light_grid_opt = true;     // AVX2 2D Spatial Hash Grid for T_RENDER point-light add/query (pure T_RENDER, lossless)
     bool enable_particle_batch_opt = true; // Pure T_RENDER FXParticleSystemManager::renderBucket template-grouping batcher (lossless)
     bool enable_particle_list_opt = true;  // O(1) addSystem/removeSystem + createSystem FloodCap (auto-yielded when Astra Render is detected)
+    bool enable_logic_opt = true;          // 100% bit-exact GameLogic accelerators (PathfindPolyScan 0x0068E960 + AVX2 ColReset 0x00998010)
     uint32_t particle_max_per_template = 0;// 0 = 100% lossless unlimited; >0 caps redundant identical emitters per render bucket
     uint32_t particle_flood_cap = 32;      // 0 = lossless unlimited; >0 caps non-critical duplicate emitters in createSystem ONLY during extreme floods (>1200 active)
     uint32_t particle_flood_threshold = 1200; // Active system count threshold before particle_flood_cap activates (normal matches <600 = untouched)

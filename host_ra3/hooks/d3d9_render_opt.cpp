@@ -17,7 +17,15 @@ namespace {
 
 constexpr uintptr_t kAddrBeginScene = 0x009CCF40u; // D3D9RenderDevice::BeginScene (__thiscall)
 constexpr uint8_t kPrologue9CCF40[6] = {0x83, 0xEC, 0x30, 0x56, 0x8B, 0xF1};
+constexpr uintptr_t kAddrDrawInstanced = 0x009BD7C0u; // D3D9::DrawInstanced (__cdecl)
+constexpr uint8_t kPrologue9BD7C0[7] = {0x8B, 0x44, 0x24, 0x10, 0x83, 0xEC, 0x08};
 using BeginSceneHookFn = uint8_t(__fastcall*)(void* ecx_rdev, void* edx_unused);
+using DrawInstancedFn  = void(__cdecl*)(void*, void*, void*, void*, const float*, uint32_t, uint32_t, uint32_t);
+using RdevSetShaderFn  = void(__fastcall*)(void*, void*, void*);
+using RdevGetDevFn     = IDirect3DDevice9*(__fastcall*)(void*, void*);
+using EffGetPassesFn   = int(__fastcall*)(void*, void*);
+using EffSetPassFn     = void(__fastcall*)(void*, void*, int);
+using EffVoidFn        = void(__fastcall*)(void*, void*);
 
 // Standard fixed IDirect3DDevice9 vtable indices (d3d9.h ABI)
 constexpr size_t kIdxReset          = 16u;
@@ -63,6 +71,7 @@ using SetPSCFn       = HRESULT(WINAPI*)(IDirect3DDevice9*, UINT, const float*, U
 using SBApplyFn      = HRESULT(WINAPI*)(IDirect3DStateBlock9*);
 
 InlineHook g_hook_begin{};
+InlineHook g_hook_draw_inst{};
 base::ShutdownGate g_gate_ropt{};
 std::string g_dll_dir;
 bool g_cache_enabled = true;
@@ -157,6 +166,20 @@ struct ShadowCache {
             const UINT take = (64u - bit < rem) ? (64u - bit) : rem;
             const uint64_t bits = (take == 64u) ? ~uint64_t(0u) : ((uint64_t(1u) << take) - 1u) << bit;
             m[idx] |= bits;
+            rem -= take;
+            ++idx;
+            bit = 0u;
+        }
+    }
+
+    static inline void mask_clear_range(uint64_t m[4], UINT start, UINT count) noexcept {
+        UINT idx = start >> 6u;
+        UINT bit = start & 63u;
+        UINT rem = count;
+        while (rem > 0u) {
+            const UINT take = (64u - bit < rem) ? (64u - bit) : rem;
+            const uint64_t bits = (take == 64u) ? ~uint64_t(0u) : ((uint64_t(1u) << take) - 1u) << bit;
+            m[idx] &= ~bits;
             rem -= take;
             ++idx;
             bit = 0u;
@@ -621,6 +644,81 @@ void on_begin_scene_seh(void* ecx_rdev) noexcept {
     }
 }
 
+void __cdecl detour_draw_instanced(void* rdev, void* arg2_unused, void* geom, void* shader_ov,
+                                   const float* inst_data, uint32_t inst_count,
+                                   uint32_t vec4_count, uint32_t start_reg) {
+    base::ShutdownGate::FlightGuard fg(g_gate_ropt);
+    auto orig_fn = reinterpret_cast<DrawInstancedFn>(g_hook_draw_inst.trampoline);
+    if (!fg || !g_vtbl_patched || !g_oSetVSC || !rdev || !geom || !inst_data || inst_count < 2u) {
+        orig_fn(rdev, arg2_unused, geom, shader_ov, inst_data, inst_count, vec4_count, start_reg);
+        return;
+    }
+    if (shader_ov) reinterpret_cast<RdevSetShaderFn>(0x009CB080u)(rdev, nullptr, shader_ov);
+    IDirect3DDevice9* dev = reinterpret_cast<RdevGetDevFn>(0x00A2F400u)(rdev, nullptr);
+    const auto* g = reinterpret_cast<const uint8_t*>(geom);
+    reinterpret_cast<RdevSetShaderFn>(0x009C8B20u)(rdev, nullptr, *reinterpret_cast<void* const*>(g + 0x18u));
+
+    const uint32_t num_streams = g[0x13u];
+    const auto* streams = *reinterpret_cast<const uint8_t* const* const*>(g + 0x20u);
+    for (uint32_t i = 0u; i < num_streams; ++i) {
+        const uint8_t* st = streams[i];
+        dev->SetStreamSource(i, *reinterpret_cast<IDirect3DVertexBuffer9* const*>(st + 0x24u), 0u,
+                             *reinterpret_cast<const UINT*>(st + 0x14u));
+    }
+    const uint8_t* ib_wrap = *reinterpret_cast<const uint8_t* const*>(g + 0x24u);
+    if (ib_wrap) dev->SetIndices(*reinterpret_cast<IDirect3DIndexBuffer9* const*>(ib_wrap + 0x18u));
+
+    const D3DPRIMITIVETYPE prim_type = reinterpret_cast<const D3DPRIMITIVETYPE*>(0x00CB8EBCu)[g[0x12u]];
+    const INT  base_v = *reinterpret_cast<const INT*>(g + 0x28u);
+    const UINT start_i = *reinterpret_cast<const UINT*>(g + 0x2Cu), prim_cnt = *reinterpret_cast<const UINT*>(g + 0x30u);
+    const UINT min_v = *reinterpret_cast<const UINT*>(g + 0x34u);
+    UINT num_v = *reinterpret_cast<const UINT*>(g + 0x38u);
+    if (ib_wrap && num_v == 0u) num_v = *reinterpret_cast<const UINT*>(streams[0] + 0x10u);
+    const size_t step_f = static_cast<size_t>(vec4_count) * 4u;
+    const SetVSCFn raw_vsc = g_oSetVSC;
+    const DIPFn raw_dip = g_dip_patched ? g_oDIP : reinterpret_cast<DIPFn>((*reinterpret_cast<void***>(dev))[kIdxDIP]);
+    auto* dip_counter = reinterpret_cast<uint32_t*>(0x00D086ECu);
+
+    auto get_passes = reinterpret_cast<EffGetPassesFn>(0x009C6270u);
+    auto set_pass   = reinterpret_cast<EffSetPassFn>(0x009C6290u);
+    auto apply_sub  = reinterpret_cast<EffVoidFn>(0x009C9800u);
+    auto commit_eff = reinterpret_cast<EffVoidFn>(0x009C91D0u);
+    auto apply_pass = [&](int p) noexcept {
+        set_pass(rdev, nullptr, p);
+        apply_sub(reinterpret_cast<uint8_t*>(rdev) + 0xF8u, nullptr);
+        if (void* cb = *reinterpret_cast<void* const*>(reinterpret_cast<uint8_t*>(rdev) + 0xC0u)) {
+            reinterpret_cast<EffVoidFn>((*reinterpret_cast<void***>(cb))[12])(cb, nullptr);
+        }
+        commit_eff(rdev, nullptr);
+    };
+
+    const int n_passes = get_passes(rdev, nullptr);
+    for (int pass = 0; pass < n_passes; ++pass) {
+        apply_pass(pass);
+        const float* cur = inst_data;
+        if (ib_wrap) {
+            for (uint32_t k = 0u; k < inst_count; ++k, cur += step_f) {
+                raw_vsc(dev, start_reg, cur, vec4_count);
+                raw_dip(dev, prim_type, base_v, min_v, num_v, start_i, prim_cnt);
+            }
+        } else {
+            for (uint32_t k = 0u; k < inst_count; ++k, cur += step_f) {
+                raw_vsc(dev, start_reg, cur, vec4_count);
+                dev->DrawPrimitive(prim_type, min_v, prim_cnt);
+            }
+        }
+        *dip_counter += inst_count;
+        if (g_dip_patched) {
+            g_cur_dips += inst_count;
+            if (prim_type == D3DPT_TRIANGLELIST) g_cur_tris += prim_cnt * inst_count;
+        }
+    }
+    if (n_passes > 1) apply_pass(0);
+    if (g_cache_enabled && start_reg < 256u && vec4_count > 0u && vec4_count <= 256u - start_reg) {
+        ShadowCache::mask_clear_range(g_sc.vsc_mask, start_reg, vec4_count);
+    }
+}
+
 uint8_t __fastcall detour_begin_scene(void* ecx_rdev, void* edx_unused) {
     base::ShutdownGate::FlightGuard fg(g_gate_ropt);
     const uint8_t ok = reinterpret_cast<BeginSceneHookFn>(g_hook_begin.trampoline)(ecx_rdev, edx_unused);
@@ -646,8 +744,17 @@ bool install_d3d9_render_optimizer(const HostConfig& cfg) noexcept {
         &g_hook_begin, &g_gate_ropt, "D3D9RenderOpt::beginScene_009CCF40",
         kAddrBeginScene, reinterpret_cast<uintptr_t>(&detour_begin_scene),
         kPrologue9CCF40, sizeof(kPrologue9CCF40));
+    bool ok_inst = false;
+    if (ok && cfg.enable_d3d9_state_cache &&
+        (!cfg.strict_conflict_check || !is_known_corona_conflict_address(static_cast<uint32_t>(kAddrDrawInstanced)))) {
+        ok_inst = HookManager::instance().register_and_install(
+            &g_hook_draw_inst, &g_gate_ropt, "D3D9RenderOpt::drawInstanced_009BD7C0",
+            kAddrDrawInstanced, reinterpret_cast<uintptr_t>(&detour_draw_instanced),
+            kPrologue9BD7C0, sizeof(kPrologue9BD7C0));
+    }
     write_host_log(cfg.dll_dir, ok
-        ? "OK: D3D9 Render Optimizer hook installed (0x009CCF40)"
+        ? (ok_inst ? "OK: D3D9 Render Optimizer hooks installed (0x009CCF40 + DrawInstanced 0x009BD7C0)"
+                   : "OK: D3D9 Render Optimizer hook installed (0x009CCF40)")
         : "WARN: D3D9 Render Optimizer hook skipped (prologue mismatch)");
     return ok;
 }

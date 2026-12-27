@@ -11,6 +11,8 @@ struct RuntimeEnvInfo {
     bool has_local_d3d9 = false;
     bool has_dxvk_d3d9 = false;
     uint32_t d3d9_size_kb = 0;
+    uint32_t render_fps_cap = 30;
+    bool has_patched_fps_exe = false;
     bool has_sage_unlocked = false;
     bool has_astra_render = false;
     job::CcdTopology topology{};

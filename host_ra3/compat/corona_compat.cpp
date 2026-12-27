@@ -19,6 +19,34 @@ using MetaGetRuntimeFn     = HRESULT(STDMETHODCALLTYPE*)(IUnknown*, LPCWSTR, REF
 using InfoGetInterfaceFn   = HRESULT(STDMETHODCALLTYPE*)(IUnknown*, REFCLSID, REFIID, LPVOID*);
 using HostStartFn          = HRESULT(STDMETHODCALLTYPE*)(IUnknown*);
 using HostExecInDomainFn   = HRESULT(STDMETHODCALLTYPE*)(IUnknown*, LPCWSTR, LPCWSTR, LPCWSTR, LPCWSTR, DWORD*);
+
+void probe_fps_cap_seh(uint32_t& out_cap, bool& out_patched) noexcept {
+    out_cap = 30u;
+    out_patched = false;
+    __try {
+        // RA3 1.12 frame limiter at 0x00BB3C50: `B8 E8 03 00 00 33 D2 F7 35 [D4 F9 CA 00]` (div [0x00CAF9D4])
+        // Follow the live pointer at 0x00BB3C59 when intact so BOTH static-patched 60FPS binaries (editing 0x00CAF9D4)
+        // AND runtime-redirected unlockers (redirecting 0x00BB3C59 -> custom slot) are detected accurately.
+        uintptr_t fps_va = 0x00CAF9D4u;
+        const auto* lim = reinterpret_cast<const uint8_t*>(0x00BB3C57u);
+        bool redirected = false;
+        if (lim[0] == 0xF7u && lim[1] == 0x35u) {
+            const uintptr_t target = *reinterpret_cast<const uintptr_t*>(0x00BB3C59u);
+            if (target >= 0x00010000u) {
+                redirected = (target != 0x00CAF9D4u);
+                fps_va = target;
+            }
+        } else {
+            redirected = true;
+        }
+        const uint32_t cap = *reinterpret_cast<const uint32_t*>(fps_va);
+        if (cap >= 15u && cap <= 1000u) out_cap = cap;
+        // Stock 0x005FEBA2 begins with `03 05 6C 17 CE 00` (add eax, [0x00CE176C]); patched by 60/120 FPS mods
+        const uint8_t b0 = *reinterpret_cast<const uint8_t*>(0x005FEBA2u);
+        out_patched = (out_cap != 30u) || redirected || (b0 != 0x03u);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    }
+}
 } // namespace
 
 RuntimeEnvInfo probe_runtime_environment(const HostConfig& cfg) noexcept {
@@ -61,6 +89,8 @@ RuntimeEnvInfo probe_runtime_environment(const HostConfig& cfg) noexcept {
         }
     }
 
+    probe_fps_cap_seh(env.render_fps_cap, env.has_patched_fps_exe);
+
     env.topology = job::detect_ccd_topology();
     const auto& cpu = base::detect_cpu_features();
 
@@ -79,7 +109,8 @@ RuntimeEnvInfo probe_runtime_environment(const HostConfig& cfg) noexcept {
     } else if (env.d3d9_size_kb > 0u) {
         oss << "(sys:" << env.d3d9_size_kb << "KB)";
     }
-    oss << " SAGEUnlocked=" << (env.has_sage_unlocked ? 1 : 0)
+    oss << " RenderCap=" << env.render_fps_cap << (env.has_patched_fps_exe ? "(patched)" : "")
+        << " SAGEUnlocked=" << (env.has_sage_unlocked ? 1 : 0)
         << " AstraRender=" << (env.has_astra_render ? 1 : 0);
     write_host_log(cfg.dll_dir, oss.str());
     return env;

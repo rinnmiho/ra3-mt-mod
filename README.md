@@ -7,6 +7,21 @@
 
 ## 更新日志
 
+### v1.0.5（比特级无损逻辑加速 · DrawInstanced 直通优化 · 学习版 60 帧兼容加固）
+- **1. 比特级无损 `GameLogic` 热点加速（`enable_logic_opt=1`，默认开启，经双端局域网实机锁步 CRC 验证）**：
+  - **`PathfindPolyScan` 寻路多边形扫描提前退出（`0x0068E960`）**：100% 复现原版整数定点数扫描线与边界规则，按扫描行一次性裁剪并命中目标即提前退出（实机 500v500 交战 288 万次扫描中 88.36% 命中提前退出，该函数自身采样占比由 `13.5%` 降至 `6.3%`，调用栈占比由 `21.5%` 降至 `12.8%`）。
+  - **`AVX2 ColReset` 碰撞哈希桶跳过（`0x00998010`）**：使用 AVX2 8 桶向量跳过 `CollisionManager` 1,171 个哈希桶中的空桶，并保持与原版完全一致的遍历顺序、链表状态及 `ECX` 寄存器约定。
+- **2. `T_RENDER` 实例化渲染直通路径（`DrawInstanced 0x009BD7C0`）**：
+  - 对批量实例化绘制（`inst_count >= 2`）将 9 项不变参数提到循环外并直接提交每实例常量矩阵与 DrawCall，避免反复冲击 D3D9 状态去重缓存，并在批末精确失效对应寄存器掩码。
+- **3. 消除 32 位热路径 64 位原子开销与统计修复**：
+  - 将单线程热路径（`LogicOpt`、`PointLightGrid`）的 64 位诊断计数从 `std::atomic<uint64_t>` 改为普通 `uint64_t`，消除 32 位 x86 上的 `lock cmpxchg8b` 原子循环开销；修复 `part_peak` 活跃粒子峰值统计。
+- **4. 学习版 / 60 帧魔改 `ra3_1.12.game` 兼容性加固**：
+  - PE 校验新增 3 处 `.text` 不可变函数头锚点回退（不再误拒非原版 `TimeDateStamp` 的学习版二进制）；`winmm.dll` 同步适配 `ra3_1.12*.game` 命名变体；启动日志 `ENV:` 准确探测 `0x00BB3C59 -> 0x00CAF9D4` 帧率上限（输出 `RenderCap=30` 或 `RenderCap=60(patched)`），且与 60 帧补丁修改位零地址重叠。
+- **本机实机验证记录**：
+  - **500 vs 500 天启坦克全员贴脸同时开火（同 DXVK，1280×720）**：纯原版平均 `5.02 FPS`（`199.2 ms/帧`）；`v1.0.5` 默认无损联机安全档（`cap=0`）平均 `10.41 FPS`（`96.1 ms/帧`，约 `2.07×`）；手动开启 `particle_max_per_template=24`（仍联机安全）平均 `25.89 FPS`（`38.6 ms/帧`）。
+  - **双端局域网联机锁步 CRC（主机纯原版无 Mod vs 客机 `v1.0.5` 全开默认项，4 人图含 2 AI，1,260 帧）**：`28 / 28` 次 `SEND_CRC`（含 `F=450`/`F=900` 全量 `mode=2`）全部一致，未复现不同步或崩溃。
+  - **Astra Render 共存与魔改 60 帧学习版实测**：自动退让与 `RenderCap=60(patched)` 探测均正常工作，0 崩溃；保留 `v1.0.3`、`v1.0.4` 供按需回退。
+
 ### v1.0.4（粒子与场景渲染深度优化 · 高回报率鼠标聚合 · DXVK+高帧率共存 · Astra 自动兼容 · 增强崩溃诊断）
 - **1. 粒子系统全链路纯渲染优化（`enable_particle_batch_opt=1` / `enable_particle_list_opt=1`，默认开启，纯渲染层不触碰逻辑与联机 CRC）**：
   - **模板合批归并（`0x005BF050`）**：在 `FXParticleSystemManager::renderBucket` 中按 `(draw_vtable, template_ptr)` 稳定归并同模板粒子发射器，合并动态顶点缓冲提交与 DrawCall，并提供可选渲染上限配置 `particle_max_per_template=0`（默认 `0` 无损不限制）。
@@ -92,19 +107,19 @@
 | 纯原版 vs `CoronaMT` 默认联机安全档（5 项优化） | **60 / 60 (100%)** | `0x0036822E` | **0 Desync（支持单边安装联机）** |
 | 纯原版 vs `CoronaMT` 全开（含 8 线程 AVX2 碰撞） | **60 / 60 (100%)** | `0x0036822E` | **0 Desync** |
 
-- **默认配置（`v1.0.4` 纯渲染安全档）**：默认仅启用纯渲染与客户端输入层优化（AVX2 动态点光源网格 + 粒子合批/SSE 拖尾/O(1) 链表/洪峰与显存防爆护盾 + W3D 场景 O(1)/AVX2 剔除蒙皮 + D3D9 状态/常量去重缓存 + 高回报率鼠标移动聚合 + 双 CCD 绑核），**不挂钩内存分配器、逻辑更新、单位表现更新、命令队列与网络模块**。
+- **默认配置（`v1.0.5` 联机安全默认档）**：默认启用纯渲染优化（AVX2 动态点光源网格 + 粒子合批/SSE 拖尾/O(1) 链表/洪峰与显存防爆护盾 + W3D 场景 O(1)/AVX2 剔除蒙皮 + D3D9 状态/常量去重缓存与 `DrawInstanced` 直通优化 + 双 CCD 绑核）、高回报率鼠标移动聚合以及经双端实机锁步 CRC 验证的比特级无损逻辑加速（`PathfindPolyScan` / `AVX2 ColReset`），**不挂钩内存分配器、单位表现更新、命令队列与网络模块**。
 - 单人遭遇战或需要实验性多线程碰撞时，可在 `CoronaMT.ini` 中手动开启 `enable_subsystem_hooks=1` 与 `enable_mt_collision=1`（`multiplayer_safe=1` 时进入联机对局会自动回退原生碰撞）。
 
 ---
 
 ## 三、快速安装（单文件 EXE 一键安装器 · 支持 GitHub 在线拉取最新版）
 
-1. 前往本仓库 **Releases** 页面下载单文件 **`CoronaMT_v1.0.4_Installer.exe`**（也可下载手动解压包 `CoronaMT_v1.0.4_Release.zip`）。
-2. 双击运行 **`CoronaMT_v1.0.4_Installer.exe`**，在弹出的系统文件夹选择框中选中你的《红色警戒 3》游戏目录（根目录或 `Data` 子目录均可）。
+1. 前往本仓库 **Releases** 页面下载单文件 **`CoronaMT_v1.0.5_Installer.exe`**（也可下载手动解压包 `CoronaMT_v1.0.5_Release.zip`）。
+2. 双击运行 **`CoronaMT_v1.0.5_Installer.exe`**，在弹出的系统文件夹选择框中选中你的《红色警戒 3》游戏目录（根目录或 `Data` 子目录均可）。
    - 安装器会自动校验 `ra3_1.12.game`；若所选文件夹不是红警 3 目录，会弹窗提示“未检测到红警 3 目录”且不写入任何文件。
    - **内置 GitHub 在线拉取**：运行后会自动通过原生 `WinHTTP`（自动识别系统代理，支持 GitHub API 与 Releases 页面重定向双兜底）查询本仓库最新版本，可一键在线拉取最新 `Release.zip` 安装；若当前网络未连上 GitHub，则自动回退使用安装器内置离线版完成安装。
 3. 提示安装成功后，和平时一样使用日冕启动器、战网 3 (`RA3BattleNet`) 或原版启动器启动游戏即可自动加载。
-4. **一键更新 / 卸载**：再次双击 **`CoronaMT_v1.0.4_Installer.exe`** 并选择同一红警 3 目录，即可一键在线拉取新版覆盖更新或卸载还原（也可手动删除 `Data\` 中的 `CoronaMT.dll`、`winmm.dll`、`CoronaMT.ini`）。
+4. **一键更新 / 卸载**：再次双击 **`CoronaMT_v1.0.5_Installer.exe`** 并选择同一红警 3 目录，即可一键在线拉取新版覆盖更新或卸载还原（也可手动删除 `Data\` 中的 `CoronaMT.dll`、`winmm.dll`、`CoronaMT.ini`）。
 
 > 注意：已本机实测通过战网 3 (`RA3BattleNet 2.0.1.0` / `NativeDll.dll 2.0.0.4`) 与日冕 Mod (`EnhancerCorona.dll` / `RA3LuaBridge.dll` / `Lyi.dll`) 启动进入 3D 对局。如遇其它带严格外部 DLL 白名单反作弊的第三方平台拦截 `Data\winmm.dll`，删除 `winmm.dll` 即可恢复原版。
 

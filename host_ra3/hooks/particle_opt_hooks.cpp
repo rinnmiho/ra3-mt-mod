@@ -86,8 +86,9 @@ uint32_t g_gpu_vb_cap = 256;
 uint32_t g_gpu_vb_min_free_va_mb = 512;
 std::string g_particle_log_dir;
 std::atomic<uint32_t> g_cached_va_free_mb{2048u};
-std::atomic<uint64_t> g_flood_rejected{0};
-std::atomic<uint64_t> g_gpu_vb_capped{0};
+// Plain uint64_t diagnostic counters avoid 32-bit x86 lock cmpxchg8b CAS overhead on hot paths
+uint64_t g_flood_rejected = 0;
+uint64_t g_gpu_vb_capped = 0;
 std::atomic<uint32_t> g_gpu_vb_peak{0};
 std::atomic<bool> g_gpu_vb_warn_logged{false};
 
@@ -111,16 +112,16 @@ inline uint32_t query_va_free_mb_fast() noexcept {
     return g_cached_va_free_mb.load(std::memory_order_relaxed);
 }
 
-std::atomic<uint64_t> g_buckets_processed{0};
-std::atomic<uint64_t> g_systems_batched{0};
-std::atomic<uint64_t> g_batches_before{0};
-std::atomic<uint64_t> g_batches_after{0};
-std::atomic<uint64_t> g_systems_capped{0};
+uint64_t g_buckets_processed = 0;
+uint64_t g_systems_batched = 0;
+uint64_t g_batches_before = 0;
+uint64_t g_batches_after = 0;
+uint64_t g_systems_capped = 0;
 
-std::atomic<uint64_t> g_list_adds{0};
-std::atomic<uint64_t> g_list_removes{0};
-std::atomic<uint64_t> g_list_o1_hits{0};
-std::atomic<uint64_t> g_list_rebuilds{0};
+uint64_t g_list_adds = 0;
+uint64_t g_list_removes = 0;
+uint64_t g_list_o1_hits = 0;
+uint64_t g_list_rebuilds = 0;
 std::atomic<uint32_t> g_list_peak_active{0};
 
 // Owned strictly by T_MAIN (0x006D1B70 flushPendingQueue runs on T_MAIN).
@@ -222,7 +223,7 @@ void sync_shadow_index(void* mgr, render::EastlListNode* sentinel) {
             return;
         }
         g_index_valid = g_list_index.rebuild_from_list(sentinel);
-        g_list_rebuilds.fetch_add(1, std::memory_order_relaxed);
+        ++g_list_rebuilds;
         return;
     }
     if (sentinel->next == sentinel && sentinel->prev == sentinel) {
@@ -235,7 +236,7 @@ void sync_shadow_index(void* mgr, render::EastlListNode* sentinel) {
     }
     if (!g_index_valid || !g_list_index.ends_match(sentinel)) {
         g_index_valid = g_list_index.rebuild_from_list(sentinel);
-        g_list_rebuilds.fetch_add(1, std::memory_order_relaxed);
+        ++g_list_rebuilds;
     }
 }
 
@@ -362,7 +363,7 @@ void* __fastcall detour_particle_add_sorted(void* ecx_mgr, void* edx_unused, voi
     *(reinterpret_cast<uint8_t*>(sys) + 0x41u) |= 0x08u;
     ++(*count_ptr);
 
-    g_list_adds.fetch_add(1, std::memory_order_relaxed);
+    ++g_list_adds;
     const uint32_t idx_sz = static_cast<uint32_t>(g_list_index.size());
     const uint32_t active_now = (*count_ptr > idx_sz) ? *count_ptr : idx_sz;
     uint32_t pk = g_list_peak_active.load(std::memory_order_relaxed);
@@ -443,8 +444,8 @@ void __fastcall detour_particle_remove_linear(void* ecx_mgr, void* edx_unused, v
     reinterpret_cast<HandleReleaseFn>(kAddrHandleRelease)(handle_ptr, nullptr);
     --(*count_ptr);
 
-    g_list_removes.fetch_add(1, std::memory_order_relaxed);
-    g_list_o1_hits.fetch_add(1, std::memory_order_relaxed);
+    ++g_list_removes;
+    ++g_list_o1_hits;
 }
 
 void __fastcall detour_render_particle_bucket(void* ecx_mgr, void* edx_unused,
@@ -494,12 +495,12 @@ void __fastcall detour_render_particle_bucket(void* ecx_mgr, void* edx_unused,
         std::memcpy(begin + tail, sc.null_ptrs.data(), sc.null_ptrs.size() * sizeof(void*));
     }
 
-    g_buckets_processed.fetch_add(1, std::memory_order_relaxed);
-    g_systems_batched.fetch_add(sc.entries.size(), std::memory_order_relaxed);
-    g_batches_before.fetch_add(res.batches_before, std::memory_order_relaxed);
-    g_batches_after.fetch_add(res.batches_after, std::memory_order_relaxed);
+    ++g_buckets_processed;
+    g_systems_batched += sc.entries.size();
+    g_batches_before += res.batches_before;
+    g_batches_after += res.batches_after;
     if (res.capped_count > 0u) {
-        g_systems_capped.fetch_add(res.capped_count, std::memory_order_relaxed);
+        g_systems_capped += res.capped_count;
     }
 
     if (rc > 0u) {
@@ -556,7 +557,7 @@ void** __fastcall detour_particle_create_sys(void* ecx_mgr, void* edx_unused,
         // Exact EA 0x006D1DED..0x006D1E06 native reject path (zero GameLogic/CRC side effects, 100% MP-safe).
         *out_handle = reinterpret_cast<void*>(kAddrEmptyParticleHandle);
         InterlockedExchangeAdd(reinterpret_cast<volatile LONG*>(kAddrEmptyParticleHandle + 4u), 1);
-        g_flood_rejected.fetch_add(1, std::memory_order_relaxed);
+        ++g_flood_rejected;
         return out_handle;
     }
     return reinterpret_cast<ParticleCreateSysFn>(g_hook_create_sys.trampoline)(
@@ -598,7 +599,7 @@ void __fastcall detour_gpu_pool_alloc_vb(void* ecx_pool, void* edx_unused) {
         const bool hit_cap = (g_gpu_vb_cap > 0u && cur_vbs >= g_gpu_vb_cap);
         const bool low_va  = (free_mb < g_gpu_vb_min_free_va_mb);
         if (hit_cap || low_va) {
-            g_gpu_vb_capped.fetch_add(1u, std::memory_order_relaxed);
+            ++g_gpu_vb_capped;
             if (!g_gpu_vb_warn_logged.exchange(true, std::memory_order_relaxed)) {
                 char msg[220]{};
                 std::snprintf(msg, sizeof(msg),
@@ -704,17 +705,17 @@ bool install_particle_opt_hooks(const HostConfig& cfg, bool yield_list_to_astra)
 
 ParticleOptStats get_particle_opt_stats() noexcept {
     ParticleOptStats s{};
-    s.buckets_processed      = g_buckets_processed.load(std::memory_order_relaxed);
-    s.systems_batched        = g_systems_batched.load(std::memory_order_relaxed);
-    s.batches_before         = g_batches_before.load(std::memory_order_relaxed);
-    s.batches_after          = g_batches_after.load(std::memory_order_relaxed);
-    s.systems_capped         = g_systems_capped.load(std::memory_order_relaxed);
-    s.list_adds              = g_list_adds.load(std::memory_order_relaxed);
-    s.list_removes           = g_list_removes.load(std::memory_order_relaxed);
-    s.list_o1_hits           = g_list_o1_hits.load(std::memory_order_relaxed);
-    s.list_rebuilds          = g_list_rebuilds.load(std::memory_order_relaxed);
+    s.buckets_processed      = g_buckets_processed;
+    s.systems_batched        = g_systems_batched;
+    s.batches_before         = g_batches_before;
+    s.batches_after          = g_batches_after;
+    s.systems_capped         = g_systems_capped;
+    s.list_adds              = g_list_adds;
+    s.list_removes           = g_list_removes;
+    s.list_o1_hits           = g_list_o1_hits;
+    s.list_rebuilds          = g_list_rebuilds;
     s.list_peak_active       = g_list_peak_active.load(std::memory_order_relaxed);
-    s.gpu_vb_capped          = g_gpu_vb_capped.load(std::memory_order_relaxed);
+    s.gpu_vb_capped          = g_gpu_vb_capped;
     s.gpu_vb_peak            = g_gpu_vb_peak.load(std::memory_order_relaxed);
     s.installed              = g_installed;
     s.list_opt_installed     = g_list_opt_installed;

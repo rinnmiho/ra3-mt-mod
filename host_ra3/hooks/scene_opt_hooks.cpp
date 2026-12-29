@@ -1,5 +1,6 @@
 #include "host_ra3/hooks/scene_opt_hooks.hpp"
 #include "core/base/sync_primitives.hpp"
+#include "core/render_frame/flat_ptr_map.hpp"
 #include "core/render_frame/scene_cull_avx2.hpp"
 #include "host_ra3/hooks/hook_manager.hpp"
 #include "host_ra3/loader/conflict_audit.hpp"
@@ -9,7 +10,6 @@
 #include <cstdio>
 #include <cstring>
 #include <d3d9.h>
-#include <unordered_map>
 #include <windows.h>
 
 namespace corona::host {
@@ -89,12 +89,13 @@ struct QuadIdxEntry {
     size_t idx = 0;
 };
 
-// Owned strictly by T_MAIN (0x009B6430 flushPendingObjects runs on T_MAIN)
-std::unordered_map<void*, QuadIdxEntry> g_quad_idx;
+// Owned strictly by T_MAIN (0x009B6430 flushPendingObjects runs on T_MAIN).
+// Zero-allocation flat hash tables eliminate CRT heap lock churn on high-spawn Tower Defense / script maps!
+render::FlatPtrMap<QuadIdxEntry> g_quad_idx;
 
 void* g_tracked_scene = nullptr;
 size_t g_tracked_scene_len = 0;
-std::unordered_map<void*, size_t> g_scene_idx;
+render::FlatPtrMap<size_t> g_scene_idx;
 
 inline void decref_render_obj(void* obj) noexcept {
     if (!obj) return;
@@ -131,10 +132,9 @@ void __fastcall detour_quad_add_obj(void* ecx_node, void* edx_unused, void** obj
 
     // O(1) duplicate check: if [obj+0xFC] already points to ecx_node and slot matches, skip linear scan!
     if (*owner_slot == ecx_node) {
-        auto it = g_quad_idx.find(obj);
+        const QuadIdxEntry* it = g_quad_idx.find(obj);
         const size_t n = (vec->begin && vec->end >= vec->begin) ? static_cast<size_t>(vec->end - vec->begin) : 0u;
-        if (it != g_quad_idx.end() && it->second.node == ecx_node && it->second.idx < n &&
-            vec->begin[it->second.idx] == obj) {
+        if (it && it->node == ecx_node && it->idx < n && vec->begin[it->idx] == obj) {
             ++g_quad_dup_skips;
             return;
         }
@@ -166,7 +166,7 @@ void __fastcall detour_quad_add_obj(void* ecx_node, void* edx_unused, void** obj
         reinterpret_cast<RefVecInsertFn>(kAddrRefPtrVecInsert)(vec, nullptr, vec->end, obj_ptr);
     }
 
-    g_quad_idx[obj] = QuadIdxEntry{ecx_node, new_idx};
+    g_quad_idx.upsert(obj, QuadIdxEntry{ecx_node, new_idx});
     ++g_quad_adds;
 }
 
@@ -186,18 +186,17 @@ void __fastcall detour_quad_rem_obj(void* ecx_node, void* edx_unused, void** obj
     }
 
     const size_t n = static_cast<size_t>(vec->end - vec->begin);
-    auto it = g_quad_idx.find(obj);
-    if (it != g_quad_idx.end() && it->second.node == ecx_node && it->second.idx < n &&
-        vec->begin[it->second.idx] == obj) {
-        const size_t idx = it->second.idx;
+    if (const QuadIdxEntry* it = g_quad_idx.find(obj);
+        it && it->node == ecx_node && it->idx < n && vec->begin[it->idx] == obj) {
+        const size_t idx = it->idx;
         const size_t last = n - 1u;
-        g_quad_idx.erase(it);
+        g_quad_idx.erase(obj);
 
         if (idx != last) {
             void* moved = vec->begin[last];
             reinterpret_cast<RefAssignFn>(kAddrRefPtrAssign)(&vec->begin[idx], nullptr, moved);
             if (moved) {
-                g_quad_idx[moved] = QuadIdxEntry{ecx_node, idx};
+                g_quad_idx.upsert(moved, QuadIdxEntry{ecx_node, idx});
             }
         }
         --vec->end;
@@ -226,7 +225,7 @@ void sync_scene_tail_index(void* scene, EastlPtrVec* vec) {
         g_scene_idx.clear();
         g_scene_idx.reserve(n + 512u);
         for (size_t i = 0; i < n; ++i) {
-            if (vec->begin[i]) g_scene_idx[vec->begin[i]] = i;
+            if (vec->begin[i]) g_scene_idx.upsert(vec->begin[i], i);
         }
         g_tracked_scene_len = n;
         return;
@@ -234,7 +233,7 @@ void sync_scene_tail_index(void* scene, EastlPtrVec* vec) {
     // Incrementally index ONLY newly pushed tail elements (O(1) amortized!)
     if (n > g_tracked_scene_len) {
         for (size_t i = g_tracked_scene_len; i < n; ++i) {
-            if (vec->begin[i]) g_scene_idx[vec->begin[i]] = i;
+            if (vec->begin[i]) g_scene_idx.upsert(vec->begin[i], i);
         }
         g_tracked_scene_len = n;
     }
@@ -265,15 +264,14 @@ void __fastcall detour_scene_rem_obj(void* ecx_scene, void* edx_unused, void** o
 
     sync_scene_tail_index(ecx_scene, vec);
     const size_t n = static_cast<size_t>(vec->end - vec->begin);
-    auto it = g_scene_idx.find(obj);
-    if (it != g_scene_idx.end() && it->second < n && vec->begin[it->second] == obj) {
-        const size_t idx = it->second;
+    if (const size_t* it = g_scene_idx.find(obj); it && *it < n && vec->begin[*it] == obj) {
+        const size_t idx = *it;
         const size_t last = n - 1u;
-        g_scene_idx.erase(it);
+        g_scene_idx.erase(obj);
         if (idx != last) {
             void* moved = vec->begin[last];
             vec->begin[idx] = moved;
-            if (moved) g_scene_idx[moved] = idx;
+            if (moved) g_scene_idx.upsert(moved, idx);
         }
         --vec->end;
         g_tracked_scene_len = last;
@@ -281,17 +279,21 @@ void __fastcall detour_scene_rem_obj(void* ecx_scene, void* edx_unused, void** o
         return;
     }
 
-    // Fallback linear scan + rebuild trigger on miss
+    // Fallback linear scan: update swapped tail index IN-PLACE (ZERO full-map rebuild storm!)
+    g_scene_idx.erase(obj);
     for (size_t i = 0; i < n; ++i) {
         if (vec->begin[i] == obj) {
             const size_t last = n - 1u;
-            vec->begin[i] = vec->begin[last];
+            if (i != last) {
+                void* moved = vec->begin[last];
+                vec->begin[i] = moved;
+                if (moved) g_scene_idx.upsert(moved, i);
+            }
             --vec->end;
-            g_tracked_scene_len = last + 1u; // force clean rebuild next call
+            g_tracked_scene_len = last;
             break;
         }
     }
-    g_scene_idx.erase(obj);
     ++g_scene_rem_fb;
 }
 

@@ -1,5 +1,6 @@
 #include "core/base/mouse_move_coalescer.hpp"
 #include "core/spatial/pathfind_poly_scan.hpp"
+#include "core/render_frame/flat_ptr_map.hpp"
 #include "core/render_frame/particle_vertex_kernel.hpp"
 #include "core/render_frame/scene_cull_avx2.hpp"
 
@@ -9,6 +10,7 @@
 #include <cstring>
 #include <limits>
 #include <random>
+#include <unordered_map>
 #include <vector>
 
 #define CHECK(cond)                                                                      \
@@ -344,6 +346,46 @@ void test_pathfind_poly_scan_and_col_bucket_parity() {
                 static_cast<unsigned long long>(total_cells), static_cast<unsigned long long>(early_saved));
 }
 
+void test_flat_ptr_map_td_churn_parity() {
+    corona::render::FlatPtrMap<size_t> fm;
+    fm.reserve(256u);
+    std::unordered_map<void*, size_t> ref;
+    std::mt19937 rng(0x9AD2C0u);
+    std::uniform_int_distribution<uintptr_t> u_key(1u, 4096u);
+    std::uniform_int_distribution<int> u_op(0, 99);
+
+    for (size_t step = 0u; step < 100000u; ++step) {
+        void* k = reinterpret_cast<void*>(0x10000000u + (u_key(rng) << 4u));
+        const int op = u_op(rng);
+        if (op < 45) {
+            fm.upsert(k, step);
+            ref[k] = step;
+        } else if (op < 85) {
+            const bool e1 = fm.erase(k);
+            const bool e2 = (ref.erase(k) > 0u);
+            CHECK(e1 == e2);
+        } else if (op < 99) {
+            const size_t* p = fm.find(k);
+            auto it = ref.find(k);
+            if (it == ref.end()) {
+                CHECK(p == nullptr);
+            } else {
+                CHECK(p != nullptr && *p == it->second);
+            }
+        } else {
+            fm.clear();
+            ref.clear();
+        }
+        CHECK(fm.size() == ref.size());
+    }
+    for (const auto& kv : ref) {
+        const size_t* p = fm.find(kv.first);
+        CHECK(p != nullptr && *p == kv.second);
+    }
+    std::printf("  [PASS] FlatPtrMap 100,000-op Tower-Defense churn & backward-shift parity (final_size=%zu cap=%zu)\n",
+                fm.size(), fm.capacity());
+}
+
 } // namespace
 
 int main() {
@@ -353,6 +395,7 @@ int main() {
     test_avx2_frustum_cull_and_bone_copy_parity();
     test_mouse_move_coalescer();
     test_pathfind_poly_scan_and_col_bucket_parity();
+    test_flat_ptr_map_td_churn_parity();
     std::printf("ALL RENDER KERNEL TESTS PASSED!\n");
     return 0;
 }
